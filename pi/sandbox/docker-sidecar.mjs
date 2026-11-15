@@ -149,6 +149,8 @@ export class WorkspaceDockerSidecar {
   }
 
   async bridge(client) {
+    // Attach before any await: a failed ensure() destroys only this socket.
+    client.on("error", () => {});
     try {
       await this.ensure();
       const child = this.spawn("/opt/homebrew/bin/sbx", piSbxArgs(["exec", "-i", this.name, "docker", "system", "dial-stdio"]), {
@@ -159,6 +161,7 @@ export class WorkspaceDockerSidecar {
       const cleanup = () => { if (!settled) { settled = true; this.bridges.delete(bridge); } };
       child.stderr.on("data", (chunk) => { stderr = `${stderr}${chunk}`.slice(-MAX_STDERR_BYTES); });
       // pipe() preserves client FIN as stdin EOF, which Docker needs for request bodies.
+      child.stdin.on("error", () => {}); child.stdout.on("error", () => {});
       client.pipe(child.stdin); child.stdout.pipe(client);
       const terminate = () => { if (!child.killed) child.kill("SIGTERM"); };
       client.once("error", terminate);

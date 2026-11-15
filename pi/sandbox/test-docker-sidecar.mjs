@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -63,4 +64,27 @@ test("resolves stable sidecar ID from dedicated-app inventory when inspect omits
     },
   });
   assert.equal((await sidecar.inspect()).id, "inventory-id");
+});
+
+test("a failed ensure closes only that Docker connection and keeps the process alive", async (t) => {
+  const item = fixture(t); const uncaught = [];
+  const onUncaught = (error) => uncaught.push(error);
+  process.on("uncaughtException", onUncaught);
+  const sidecar = new WorkspaceDockerSidecar({
+    workspaceKey: item.key, workspaceRoot: item.workspace, runtimeRoot: item.runtime,
+    preflight: async () => { throw new Error("Pi app is not authenticated"); },
+    sbx: async () => { throw new Error("unexpected sbx call"); },
+  });
+  const socketPath = await sidecar.startBroker();
+  t.after(() => { process.off("uncaughtException", onUncaught); sidecar.server?.close(); });
+  for (let i = 0; i < 2; i += 1) {
+    await new Promise((resolve, reject) => {
+      const socket = net.connect(socketPath);
+      socket.on("error", () => {}); socket.once("close", resolve);
+      setTimeout(() => reject(new Error("connection not closed")), 3000).unref();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.deepEqual(uncaught, []);
+  assert.equal(sidecar.activeBridgeCount(), 0);
 });
