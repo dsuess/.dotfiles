@@ -211,7 +211,7 @@ function validateMethod(method, params) {
       if (Object.hasOwn(config, "git")) {
         const git = plainObject(config.git, "params.config.git");
         exactKeys(git, new Set(["sshIdentityFile"]), "params.config.git");
-        string(git.sshIdentityFile, "params.config.git.sshIdentityFile", MAX_PATH_BYTES);
+        if (Object.hasOwn(git, "sshIdentityFile")) string(git.sshIdentityFile, "params.config.git.sshIdentityFile", MAX_PATH_BYTES);
       }
       if (config.version !== 1) throw protocolError("invalid_request", "unsupported filesystem configuration");
       const filesystem = plainObject(config.filesystem, "params.config.filesystem");

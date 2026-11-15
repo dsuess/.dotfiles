@@ -4,7 +4,5 @@
     "readOnly": ["~/.agents"],
     "readWrite": []
   },
-  "git": {
-    "sshIdentityFile": "~/.ssh/agent/id_ed25519"
-  }
+  "git": {}
 }

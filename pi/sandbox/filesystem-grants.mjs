@@ -92,7 +92,8 @@ export function resolveFilesystemGrant(value, access, options = {}) {
 
 export function resolveGitSshIdentity(config, options = {}) {
   if (!Object.hasOwn(config, "git")) return null;
-  exactKeys(config.git, ["sshIdentityFile"], "sandbox Git configuration");
+  if (!config.git || typeof config.git !== "object" || Array.isArray(config.git) || Object.keys(config.git).some((key) => key !== "sshIdentityFile")) throw new Error("sandbox Git configuration has an invalid shape");
+  if (!Object.hasOwn(config.git, "sshIdentityFile")) return null;
   const home = directory(path.resolve(options.home ?? os.homedir()), "home");
   const lexicalPath = path.resolve(expandHome(config.git.sshIdentityFile, home));
   const agent = path.join(home, ".ssh", "agent");

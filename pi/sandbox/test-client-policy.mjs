@@ -160,7 +160,9 @@ test("policy RPCs are bounded complete snapshots and operation env cannot select
   assert.equal(validateRequest(makeRequest(1, "policy.prepare", auth, prepare)).params, prepare);
   const withGit = { ...prepare, config: { ...prepare.config, git: { sshIdentityFile: "~/.ssh/agent/id_ed25519" } } };
   assert.equal(validateRequest(makeRequest(1, "policy.prepare", auth, withGit)).params, withGit);
-  for (const git of [{}, { sshIdentityFile: "key", extra: true }, null]) {
+  const emptyGit = { ...prepare, config: { ...prepare.config, git: {} } };
+  assert.equal(validateRequest(makeRequest(1, "policy.prepare", auth, emptyGit)).params, emptyGit);
+  for (const git of [{ sshIdentityFile: "key", extra: true }, null]) {
     assert.throws(() => validateRequest(makeRequest(1, "policy.prepare", auth, { ...prepare, config: { ...prepare.config, git } })));
   }
   assert.throws(() => validateRequest(makeRequest(1, "policy.prepare", auth, { ...prepare, config: { ...prepare.config, network: {} } })), /unknown key/);

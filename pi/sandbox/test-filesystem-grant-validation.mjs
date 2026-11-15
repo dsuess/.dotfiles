@@ -132,7 +132,8 @@ test("configured Git identity requires a private regular file directly in the ag
     assert.throws(() => validateFilesystemConfiguration(config({ sshIdentityFile: value }), item.options), undefined, value);
   }
   assert.throws(() => validateFilesystemConfiguration(config({ sshIdentityFile: key, extra: true }), item.options));
-  assert.throws(() => validateFilesystemConfiguration(config({}), item.options));
+  assert.deepEqual(validateFilesystemConfiguration(config({}), item.options), []);
+  for (const bad of [null, []]) assert.throws(() => validateFilesystemConfiguration(config(bad), item.options));
   assert.throws(() => validateFilesystemConfiguration({ ...config({ sshIdentityFile: key }), extra: true }, item.options));
 });
 
