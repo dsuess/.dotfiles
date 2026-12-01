@@ -31,6 +31,16 @@ Outside Homebrew installations, `PI_PACKAGE_ROOT` identifies the installed Pi pa
 The runner terminates the suite process group after 30 seconds. Existing correctness suites remain separate.
 Timings measure local preparation, not live provider latency or end-to-end interactive responsiveness.
 
+The checkpoint package's normal correctness checks include a deterministic 2,100-path capture asserting bounded batch operation counts, coverage, and later-batch failure handling. Capture batches attribute checks, selected staging, and excluded index removal at 2,048 paths or 48 KiB estimated UTF-8 argv storage; restore batching is unchanged.
+
+For a separately invoked, disposable 27,219-file benchmark (not part of the 30-second UI suite):
+
+```sh
+npm --prefix pi/agent/extensions/git-tree-checkpoints run benchmark:large
+```
+
+On one macOS run, cold full capture fell from 10,851ms to 6,991ms, with attribute calls 107 → 29 and staging calls 107 → 29. Repeat, edit, and mixed cases also improved; see the checkpoint README for phase timings and methodology. These are fixture-specific, not interactive or provider latency measurements. Complete content reads and Git index/object work continue to scale with repository size; staging remained the dominant measured phase.
+
 ## Test-only execution
 
 The suite runs only through explicit test commands.

@@ -250,8 +250,28 @@ function batches(items, size = 256) {
 	return out;
 }
 
+// Include the terminating NUL and a conservative pointer-sized argv overhead.
+// Fixed arguments and the inherited environment have separate headroom.
+export function* captureBatches(paths) {
+	const byteLimit = 48 * 1024;
+	const countLimit = 2048;
+	let batch = [];
+	let bytes = 0;
+	for (const filePath of paths) {
+		const cost = Buffer.byteLength(filePath, "utf8") + 1 + 8;
+		if (batch.length && (batch.length >= countLimit || bytes + cost > byteLimit)) {
+			yield batch;
+			batch = [];
+			bytes = 0;
+		}
+		batch.push(filePath);
+		bytes += cost;
+	}
+	if (batch.length) yield batch;
+}
+
 async function removeIndexPaths(repository, paths, runner, signal, env) {
-	for (const batch of batches(paths)) {
+	for (const batch of captureBatches(paths)) {
 		// This index is disposable: remove literal entries without refreshing the
 		// excluded worktree paths or running their clean filters (notably Git LFS).
 		if (batch.length) await runGit(repository.root, ["update-index", "--force-remove", "--", ...batch], { runner, signal, env });
@@ -259,7 +279,7 @@ async function removeIndexPaths(repository, paths, runner, signal, env) {
 }
 
 async function addWorktreePaths(repository, paths, runner, signal, env) {
-	for (const batch of batches(paths)) {
+	for (const batch of captureBatches(paths)) {
 		// Paths are already selected (tracked, or untracked and not ignored). Force
 		// so tracked files under a since-ignored path do not abort the capture.
 		if (batch.length) await runGit(repository.root, ["add", "-A", "-f", "--", ...batch], { runner, signal, env });
@@ -281,7 +301,7 @@ function parseAttributeOutput(output) {
 
 async function textAttributes(repository, paths, runner, signal) {
 	const attributes = new Map();
-	for (const batch of batches(paths)) {
+	for (const batch of captureBatches(paths)) {
 		if (!batch.length) continue;
 		const result = await runGit(repository.root, ["check-attr", "-z", "text", "--", ...batch], { runner, signal });
 		for (const [filePath, value] of parseAttributeOutput(result.stdout)) attributes.set(filePath, value);

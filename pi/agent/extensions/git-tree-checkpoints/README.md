@@ -120,7 +120,24 @@ A disposable seven-file fixture used 19 Git operations before optimization and 1
 Isolated repeated capture decreased from 272ms to 226ms in this environment.
 A mixed fixture with 128 additional files decreased from 300ms to 233ms.
 These measurements describe local capture, not provider response time or total interactive latency.
-Git process startup and object writes remain material costs. Large workspaces still require complete disk reads.
+Capture batches attribute queries, selected `git add`, and excluded index removals by at most 2,048 paths and 48 KiB of estimated UTF-8 argument storage (including NUL and eight bytes per argument). An individually oversized path is attempted alone. Restore retains its original batching. Complete classification remains necessary on every capture; disk reads and Git object/index work still scale with repository size.
+
+Run the separate disposable large-worktree comparison with:
+
+```sh
+npm --prefix pi/agent/extensions/git-tree-checkpoints run benchmark:large
+```
+
+On macOS with Node 26 and Git 2.50, a 27,221-tracked-path fixture (27,219 generated files, two nested attribute files) measured the following. The old policy is the same engine with its capture loops restored to 256-path batches; both policies run against the same disposable repository and assert equal trees and path lists. Times are milliseconds, including concurrent Git operations; phase times need not sum to total.
+
+| Case | Full old → new | Attribute old → new (calls) | Staging old → new (calls) |
+| --- | ---: | ---: | ---: |
+| cold | 10,851 → 6,991 | 2,046 → 540 (107 → 29) | 7,955 → 5,633 (107 → 29) |
+| repeat | 10,875 → 7,059 | 2,075 → 528 (107 → 29) | 7,978 → 5,700 (107 → 29) |
+| edit | 10,841 → 7,147 | 2,133 → 525 (107 → 29) | 7,847 → 5,784 (107 → 29) |
+| mixed | 10,850 → 7,090 | 2,133 → 587 (107 → 29) | 7,822 → 5,585 (106 → 28) |
+
+The mixed case also reduced excluded-index removal from 2 calls/47ms to 1 call/23ms. Staging dominates this fixture after optimization. The policies run sequentially, so caches and timing noise affect the comparison; this is not a measurement of the affected monorepo or total interactive speedup. Attribute lookup alone does not establish full capture or prompt latency.
 
 `npm --prefix pi run check:ui` runs fixed fixtures with operation-count assertions and elapsed-time limits.
 The installed-runtime smoke fixture reports local preparation separately from a delayed fake provider.
