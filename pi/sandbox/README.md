@@ -58,18 +58,20 @@ Interactive `/mcp` inspects connections in the current Pi session. Nested `pi mc
 Neither connection workflow is equivalent to `mcp_list`. The inventory does not test Serena or make Serena tools callable.
 Routed MCP approval is separate from this inventory, project trust, and filesystem grants.
 
-## Routed project MCP approval
+## Routed MCP authority and project approval
 
 Normal sessions replace built-in MCP integration with the exported `createMcpExtension` with controller-owned stdio transports and approval-aware local HTTP transports.
 The deployed `-builtin:mcp` exclusion leaves `/mcp` with one owner: the routing extension.
 No host stdio fallback is available through this replacement. Local HTTP has separate host endpoint authority. Shell-level MCP commands retain upstream behavior.
 Session launches with `--yolo` explicitly select upstream MCP despite the global exclusion, unless the caller disables extensions.
 
-Current-session project trust permits the host to read the current folder's `.pi/mcp.json`.
-Routed approval separately authorizes its enabled stdio servers or local HTTP endpoints. User-global servers and extension registrations receive no routed authority.
-Approval does not add filesystem grants or change sandbox mode.
+Enabled, valid definitions in the user `mcp.json` are automatically eligible, without a project-trust or approval dialog, including print, JSON, RPC, and untrusted-project sessions. The path comes from Pi's public `getAgentDir()` (normally `~/.pi/agent`), honoring agent-directory overrides. This user-configured authority is not host stdio permission or a planning exception. Extension registrations remain excluded.
 
-At interactive startup, a built-in dialog offers approval for eligible servers without matching saved approval.
+Current-session project trust permits the host to read the current folder's `.pi/mcp.json`; untrusted project files are not opened.
+A trusted project launch entry replaces a same-name user definition. An entry containing only `enabled`, `exposure`, or `toolExposure` overlays the user definition. Enabled replacements and overlays are project-controlled and require workspace approval. Disabled overrides suppress user servers; invalid or unapproved overrides never fall back to user authority. Names that normalize identically within a file are rejected.
+Neither scope adds filesystem grants or changes sandbox mode.
+
+At interactive startup, a built-in dialog offers approval for eligible project-controlled servers without matching saved approval.
 The dialog shows the canonical folder, server names, executables, argument counts, working directories, and environment variable names. For HTTP, it shows the endpoint and host authority boundary.
 It omits argument and environment values because these values can contain secrets.
 Rejection or cancellation saves nothing and starts no unapproved server. Matching approved servers can still connect.
@@ -78,7 +80,7 @@ Print, JSON, and RPC sessions can use matching saved approvals but cannot create
 
 Approval state lives at `~/.pi/routed-mcp/approvals.json`, outside this repository and its Stow packages.
 The store uses private directories, mode-0600 files, serialized atomic updates, and strict schema checks.
-Malformed state and unsafe symlink targets block MCP admission, not core tools.
+Malformed approval state and unsafe approval-store symlink targets block project admission, not independent user authority or core tools. Configuration problems are reported without disabling core tools; unreadable or malformed trusted project files fail closed rather than guessing whether a user entry was overridden.
 SRT denies reads and writes to the store, even from a broad workspace and server descendants.
 The store contains canonical folder paths, revision tokens, and launch or endpoint fingerprints. It contains no credentials or full server configuration.
 
@@ -89,22 +91,22 @@ New or newly enabled servers without matching approval require confirmation. Cha
 Ordinary source edits do not require approval again. Approved launchers and dependencies can change without another dialog, but still run inside SRT.
 The host reads the configuration again after the dialog and before it saves approval.
 
-Project stdio and literal loopback HTTP are supported. Remote HTTP, OAuth, command substitution, environment expansion, and unsupported fields fail closed.
+User and project stdio and literal loopback HTTP use the same restricted subset. Remote HTTP, OAuth, command substitution, environment expansion, and unsupported fields fail closed.
 The configuration reader accepts `command`, `args`, `cwd`, literal `env`, `type: "stdio"`, `enabled`, `exposure`, `toolExposure`, `description`, and `timeout`.
-It reads at most 64 KiB and rejects symlinked configuration files or parents.
+Each configuration read is bounded to 64 KiB and rejects special files. Project configuration files and parents must not be symlinked. User Stow-managed aliases are supported with canonical source identity and live revalidation. Relative stdio working directories resolve against the session workspace, not the user configuration directory.
 Disabled servers do not connect. Non-hidden tools use direct exposure, including configured codemode and deferred tools.
 Hidden tools stay hidden. This initial integration adds no codemode, discovery, or resource plumbing.
 
 | Command | Effect |
 | --- | --- |
-| `/mcp` | Show approval information and the upstream connection manager. |
-| `/mcp approval` or `/mcp status` | Show the canonical folder and each server's approval status. |
+| `/mcp` | Show scoped authority information and the upstream connection manager. |
+| `/mcp approval` or `/mcp status` | Show the canonical folder and each server's source scope and user-configured eligibility or project approval status. |
 | `/mcp approve` | Retry the interactive approval dialog and refresh routed connections. |
-| `/mcp revoke` | Remove this folder's saved approval and retire its current routed transports. |
-| `/mcp reconnect <server>` | Reconnect only if the current stdio launch or HTTP endpoint still has approval. |
+| `/mcp revoke` | Remove this folder's saved project approval and retire project transports only; unchanged user connections remain usable. |
+| `/mcp reconnect <server>` | Reconnect currently eligible user or approved project definitions; changed configuration refreshes the manager. Calls are never replayed. |
 
 Approval and revocation commands require an interactive terminal session.
-The manager's configuration controls are read-only here. After external configuration edits, use `/mcp approve` or `/reload`.
+The manager's configuration controls are read-only here. Disable or remove user servers in the user configuration; use `/reload` or `/mcp reconnect <server>` to refresh. Project approval and revocation never write user entries into the approval store. After project edits, use `/mcp approve` or `/reload`.
 Other clients detect revocation before further calls, queued messages, or reconnects.
 Revocation cannot undo an operation that already ran.
 

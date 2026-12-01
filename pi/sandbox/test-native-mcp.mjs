@@ -9,7 +9,7 @@ import { RoutedMcpTransport } from "../agent/extensions/srt-tool-routing/mcp-tra
 import { createWorkspaceApproval, WorkspaceApprovalStore } from "../agent/extensions/srt-tool-routing/workspace-approval.mjs";
 const { McpClient } = await import(path.join(piPackageRoot, "node_modules/@earendil-works/pi-mcp/dist/index.js"));
 
-test("two explicitly approved stdio fixtures run independently through native SRT", { timeout: 30000 }, async (t) => {
+for (const scope of ["project", "user"]) test(`two ${scope}-authorized stdio fixtures run independently through native SRT`, { timeout: 30000 }, async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-approved-mcp-")));
   const workspace = path.join(root, "workspace"); fs.mkdirSync(path.join(workspace, ".pi"), { recursive: true });
   const fixture = path.join(workspace, "server.mjs");
@@ -20,9 +20,11 @@ else if(request.method==='tools/list')result={tools:[{name:'identity',descriptio
 else if(request.method==='tools/call')result={content:[{type:'text',text:process.argv[2]}]};
 console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,result}));});`);
   const servers = Object.fromEntries(["one", "two", "three"].map((name) => [name, { command: process.execPath, args: [fixture, name] }]));
-  fs.writeFileSync(path.join(workspace, ".pi/mcp.json"), JSON.stringify({ mcpServers: servers }));
-  const approval = createWorkspaceApproval({ store: new WorkspaceApprovalStore(root) });
-  const ctx = { cwd: workspace, hasUI: true, mode: "tui", isProjectTrusted: () => true, ui: { confirm: async () => true, notify() {} } };
+  const agentDir = path.join(root, "agent"); fs.mkdirSync(agentDir);
+  const configFile = scope === "user" ? path.join(agentDir, "mcp.json") : path.join(workspace, ".pi/mcp.json");
+  fs.writeFileSync(configFile, JSON.stringify({ mcpServers: servers }));
+  const approval = createWorkspaceApproval({ store: new WorkspaceApprovalStore(root), agentDir });
+  const ctx = { cwd: workspace, hasUI: true, mode: "tui", isProjectTrusted: () => scope === "project", ui: { confirm: async () => true, notify() {} } };
   let startup, client;
   const transports = [], clients = [];
   t.after(async () => {
@@ -45,7 +47,11 @@ console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,result}));});`);
   const third = new RoutedMcpTransport({ connect: async () => client, validate: () => approval.validate(admitted[2]) }); transports.push(third);
   await assert.rejects(third.start(), /stdio process limit/);
   await approval.revoke();
-  await assert.rejects(clients[0].callTool("identity", {}), /approval|connection closed/);
+  if (scope === "user") {
+    assert.equal((await clients[0].callTool("identity", {})).content[0].text, "one");
+    fs.writeFileSync(configFile, JSON.stringify({ mcpServers: {} }));
+  }
+  await assert.rejects(clients[0].callTool("identity", {}), /approval|configuration changed|connection closed/);
   assert.equal(transports[0].closed, true);
 });
 
@@ -83,7 +89,12 @@ readline.createInterface({input:process.stdin}).on('line',(line)=>{
 });`);
   startup = beginControllerStartup({ launchDirectory: workspace });
   ({ client } = await acquireControllerLease({ startup, clientId: "native-mcp-adversary" }));
-  transport = new RoutedMcpTransport({ connect: async () => client, validate: () => ({ argv: [process.execPath, fixture], cwd: workspace, env: {} }) });
+  const agentDir = path.join(workspace, "agent"); fs.mkdirSync(agentDir);
+  fs.writeFileSync(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { adversary: { command: process.execPath, args: [fixture] } } }));
+  const approval = createWorkspaceApproval({ store: new WorkspaceApprovalStore(workspace), agentDir });
+  const server = approval.load({ cwd: workspace, isProjectTrusted: () => false }).servers[0];
+  assert.equal(server.entry.scope, "user");
+  transport = new RoutedMcpTransport({ connect: async () => client, validate: () => approval.validate(server) });
   mcp = new McpClient({ name: "native-boundary-acceptance", version: "1", requestTimeoutMs: 10000 });
   await mcp.connect(transport);
   assert.deepEqual((await mcp.listTools()).map((tool) => tool.name), ["get_symbols_overview", "execute_shell_command"]);

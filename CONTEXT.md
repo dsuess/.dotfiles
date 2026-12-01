@@ -32,6 +32,11 @@ _Avoid_: Controller bypass mode, permanent grant
 Permission for Pi to read project configuration and load project resources in the current session.
 _Avoid_: MCP approval, filesystem grant
 
+**User-configured routed authority**:
+Authority derived from an enabled, valid user MCP definition, independent of project trust and saved project approval.
+It adds no filesystem access; stdio remains sandboxed and loopback HTTP authorizes host endpoint access.
+_Avoid_: Project approval, host stdio permission
+
 **Routed MCP approval**:
 Saved authority for project-local stdio launch definitions or literal loopback HTTP endpoints in one canonical workspace.
 It binds launch or endpoint fingerprints, not source contents, and adds no filesystem access.
@@ -60,9 +65,10 @@ _Avoid_: Private sidecar
 - The **Planning mutation guard** restricts mutations in both **Sandbox on** and **Sandbox off**.
 - **Sandbox on** selects **Private Docker**. **Sandbox off** selects **Host Docker**.
 - **Project trust** permits the project MCP configuration read but does not supply **Routed MCP approval**.
+- **User-configured routed authority** requires no **Routed MCP approval**. A project-controlled override requires project approval instead.
 - **Routed MCP approval** adds no **Saved grant** or **Effective grant** and does not change **Sandbox on** or **Sandbox off**.
-- Routed MCP stdio processes retain sandbox authority even during **Sandbox off**. Approved HTTP retains host endpoint authority, bound to the current client policy.
-- The **Planning mutation guard** blocks general MCP tools for both transports. HTTP cannot receive the reviewed Serena inspection exception.
+- Routed MCP stdio processes retain sandbox authority even during **Sandbox off**. Eligible HTTP retains host endpoint authority, bound to the current client policy.
+- The **Planning mutation guard** blocks general MCP tools for both transports. User servers and HTTP cannot receive the reviewed project Serena inspection exception.
 
 ## Example dialogue
 

@@ -198,3 +198,88 @@ test("HTTP inherits trust, cancellation, scope and confirmation/save rechecks", 
   await new Promise((resolve) => setTimeout(resolve, 30)); f.write({ local: { url: "http://127.0.0.1:8789/mcp" } }); fs.rmdirSync(lock);
   await assert.rejects(saving, /changed/);
 });
+
+function scopedFixture(t) {
+  const f = fixture(t), agentDir = path.join(f.home, "agent"); fs.mkdirSync(agentDir);
+  const userFile = path.join(agentDir, "mcp.json");
+  const writeUser = (mcpServers) => fs.writeFileSync(userFile, JSON.stringify({ mcpServers }));
+  const approval = createWorkspaceApproval({ store: f.store, agentDir });
+  return { ...f, agentDir, userFile, writeUser, approval };
+}
+
+test("user stdio and HTTP are eligible without trust, prompts, or store writes", async (t) => {
+  const f = scopedFixture(t);
+  f.writeUser({ personal: { command: "node", cwd: ".", exposure: "deferred" }, local: { url: "http://[::1]:8788/mcp" }, disabled: { command: "node", enabled: false } });
+  f.ctx.ui.confirm = async () => { throw new Error("must not prompt"); };
+  const ctx = { ...f.ctx, isProjectTrusted: () => false, hasUI: false, mode: "print" };
+  // A FIFO would block an unsafe project read.
+  fs.rmSync(f.file); assert.equal(spawnSync("mkfifo", [f.file]).status, 0);
+  await f.approval.initialize(ctx);
+  const loaded = f.approval.load(); assert.equal(loaded.servers.length, 2);
+  assert.ok(loaded.servers.every((server) => server.entry.scope === "user"));
+  assert.equal(loaded.servers[0].launch.cwd, f.cwd);
+  assert.equal(loaded.servers[0].entry.config.exposure, "direct");
+  assert.equal(fs.existsSync(f.store.file), false);
+  assert.match(f.approval.status(), /user-configured eligible/);
+});
+
+test("project replacement, overlay and disabled overrides never fall back to user authority", async (t) => {
+  const f = scopedFixture(t);
+  f.writeUser({ personal: { command: "node", env: { KEY: "literal" } }, independent: { command: "node" } });
+  f.write({ personal: { exposure: "hidden" } });
+  f.approval.load(f.ctx);
+  assert.deepEqual(f.approval.load().servers.map((s) => s.entry.name), ["independent"]);
+  await f.approval.initialize(f.ctx);
+  let selected = f.approval.load().servers.find((s) => s.entry.name === "personal");
+  assert.equal(selected.entry.scope, "project"); assert.equal(selected.entry.config.exposure, "hidden");
+  assert.deepEqual(selected.launch.env, { KEY: "literal" });
+  assert.deepEqual(Object.keys(f.store.read().workspaces[f.cwd].servers), ["personal"]);
+  f.write({ personal: { command: "other" } });
+  assert.deepEqual(f.approval.load().servers.map((s) => s.entry.name), ["independent"]);
+  f.write({ personal: { url: "https://remote.test" } });
+  assert.deepEqual(f.approval.load().servers.map((s) => s.entry.name), ["independent"]);
+  f.write({ personal: { enabled: false } });
+  assert.deepEqual(f.approval.load().servers.map((s) => s.entry.name), ["independent"]);
+  await f.approval.revoke();
+  f.write({ personal: { enabled: true } });
+  assert.equal(f.approval.load().servers.length, 1);
+  f.write({}); assert.equal(f.approval.load().servers.length, 2);
+});
+
+test("approval store corruption and project revocation do not revoke user authority", async (t) => {
+  const f = scopedFixture(t); f.writeUser({ personal: { command: "node" } });
+  await f.approval.initialize(f.ctx);
+  const user = f.approval.load().servers.find((s) => s.entry.scope === "user");
+  await f.approval.revoke(); assert.deepEqual(f.approval.validate(user), user.launch);
+  fs.writeFileSync(f.store.file, "malformed", { mode: 0o600 });
+  assert.deepEqual(f.approval.validate(user), user.launch);
+  assert.match(f.approval.load().errors.join(), /malformed/);
+});
+
+test("Stow user aliases bind canonical identity and invalidate on retarget or material edits", (t) => {
+  const f = scopedFixture(t); f.write({});
+  const target = path.join(f.root, "stowed.json"), other = path.join(f.root, "other.json");
+  const bytes = JSON.stringify({ mcpServers: { personal: { command: "node" } } });
+  fs.writeFileSync(target, bytes); fs.writeFileSync(other, bytes); fs.symlinkSync(target, f.userFile);
+  const user = f.approval.load(f.ctx).servers[0]; assert.equal(user.entry.source, target);
+  fs.unlinkSync(f.userFile); fs.symlinkSync(other, f.userFile);
+  assert.throws(() => f.approval.validate(user), /changed/);
+  const fresh = f.approval.load().servers[0];
+  for (const config of [{ command: "other" }, { command: "node", enabled: false }, { command: "node", exposure: "hidden" }]) {
+    fs.writeFileSync(other, JSON.stringify({ mcpServers: { personal: config } }));
+    assert.throws(() => f.approval.validate(fresh), /changed/);
+  }
+  fs.rmSync(f.userFile); assert.throws(() => f.approval.validate(fresh), /changed/);
+});
+
+test("invalid user sources and transports give bounded diagnostics without authorizing", (t) => {
+  const f = scopedFixture(t); f.write({});
+  for (const config of [{ url: "https://remote.test" }, { url: "http://localhost/mcp" }, { url: "http://127.0.0.1/mcp", headers: {} }, { url: "http://127.0.0.1/mcp", oauth: {} }, { url: "http://127.0.0.1/mcp", command: "node" }, { command: "node", env: { A: "${SECRET}" } }, { command: "node", args: ["$(id)"] }, { command: "node", unknown: true }]) {
+    f.writeUser({ bad: config }); assert.equal(f.approval.load(f.ctx).servers.length, 0); assert.ok(f.approval.load().errors.length);
+  }
+  for (const bytes of ["malformed", "x".repeat(65537), JSON.stringify({ mcpServers: { "a-b": { command: "node" }, a_b: { command: "node" } } })]) {
+    fs.writeFileSync(f.userFile, bytes); assert.equal(f.approval.load().servers.length, 0); assert.ok(f.approval.load().errors.length);
+  }
+  fs.rmSync(f.userFile); assert.equal(spawnSync("mkfifo", [f.userFile]).status, 0);
+  assert.equal(f.approval.load().servers.length, 0); assert.match(f.approval.load().errors.join(), /invalid or oversized/);
+});

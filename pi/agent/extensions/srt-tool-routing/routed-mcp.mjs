@@ -7,18 +7,19 @@ const same = (a, b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
 const prefix = (name) => `mcp__${name.replaceAll("-", "_")}__`;
 const inspectionNames = new Set(SERENA_INSPECTION_TOOLS.map((name) => `mcp__serena__${name}`));
 
-/** Only approved project entries reach the upstream manager's routed transport. */
+/** Only eligible user and approved project entries reach the upstream manager's routed transport. */
 export function installReviewedMcp(pi, { factory, connect, createHttpTransport, prepareLoadout, canDeclare = () => true, onToolsChanged = () => {}, approval = createWorkspaceApproval() }) {
   let context;
   let managerCommand;
   let startManager;
   let stopManager;
   let reconnecting;
+  let configuredEntries = [];
   const transports = new Map();
   const records = new Map();
   const live = (record) => Boolean(record && record.desiredDirect && transports.get(record.server.entry.name) === record.transport && !record.transport.closed && record.transport.channel && record.transport.channel.policyGeneration === record.transport.client.policyGeneration);
   const isInspection = (record) => {
-    if (record?.server.launch.url || !live(record) || !inspectionNames.has(record.definition.name)) return false;
+    if (record?.server.entry.scope !== "project" || record?.server.launch.url || !live(record) || !inspectionNames.has(record.definition.name)) return false;
     try {
       approval.validate(record.server);
       const reviewed = readReviewedSerena({ cwd: record.cwd, projectTrusted: context?.isProjectTrusted?.() === true });
@@ -61,7 +62,7 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
   facade.registerCommand = (name, command) => {
     if (name !== "mcp") return pi.registerCommand(name, command);
     managerCommand = command;
-    pi.registerCommand(name, { ...command, description: "Routed project MCP: status, approve, revoke, reconnect",
+    pi.registerCommand(name, { ...command, description: "Routed MCP: user eligibility, project approval, status, reconnect",
       handler: async (args, ctx) => {
         const action = args.trim();
         if (action === "approval" || action === "status") { ctx.ui.notify(approval.status(), "info"); return; }
@@ -77,15 +78,26 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
           if (!ctx.hasUI || ctx.mode !== "tui") throw new Error("Routed MCP revocation requires an interactive terminal session");
           await ctx.waitForIdle?.();
           await approval.revoke();
-          await close();
+          await Promise.all([...transports.values()].filter((transport) => transport.server.entry.scope === "project").map((transport) => transport.close()));
           ctx.ui.notify(approval.status(), "info");
           return;
+        }
+        if (/^reconnect(?:\s|$)/.test(action)) {
+          const current = approval.load(ctx).servers.map((server) => server.entry);
+          // Upstream reconnect retains its original entry. Refresh the manager
+          // when configuration changed, rather than reusing stale authority.
+          if (!same(current, configuredEntries)) {
+            await ctx.waitForIdle?.();
+            await restart(ctx);
+            ctx.ui.notify(approval.status(), "info");
+            return;
+          }
         }
         ctx.ui.notify(approval.status(), "info");
         return command.handler(args, ctx);
       } });
   };
-  facade.getMcpServers = () => []; // No global or extension-registered authority.
+  facade.getMcpServers = () => []; // Configuration is supplied by loadConfig; no extension-registered authority.
   facade.setActiveTools = (requested) => {
     // Manager refreshes may withdraw only their own declarations, never reset
     // core tools, host adapters, or another server's independently live tools.
@@ -112,7 +124,8 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
     loadConfig: (ctx) => {
       context = ctx;
       const loaded = approval.load(ctx);
-      return { servers: loaded.servers.map((server) => server.entry), errors: loaded.errors ?? [], autoEnableCodemode: false };
+      configuredEntries = loaded.servers.map((server) => server.entry);
+      return { servers: configuredEntries, errors: loaded.errors ?? [], autoEnableCodemode: false };
     },
     createTransport: (entry, cwd, authProvider) => {
       if (authProvider && !("url" in entry.config)) throw new Error("Routed MCP does not admit authentication transports");
@@ -128,7 +141,7 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
       transports.set(entry.name, next);
       return next;
     },
-    updateConfig: () => { throw new Error("Routed MCP configuration is read-only here; edit .pi/mcp.json and use /mcp approve or /reload"); },
+    updateConfig: () => { throw new Error("Routed MCP configuration is read-only here; edit user mcp.json and reload/reconnect, or project .pi/mcp.json and use /mcp approve. /mcp revoke affects project authority only"); },
     openUrl: () => { throw new Error("Routed MCP does not admit HTTP/OAuth or browser actions"); },
   })(facade);
   return {

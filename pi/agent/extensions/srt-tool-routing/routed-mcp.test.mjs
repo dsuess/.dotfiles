@@ -6,7 +6,7 @@ import test from "node:test";
 import { installReviewedMcp } from "./routed-mcp.mjs";
 import { createWorkspaceApproval, WorkspaceApprovalStore, readWorkspaceServers } from "./workspace-approval.mjs";
 
-async function fixture(t, servers = { one: { command: "node" }, two: { command: "node", exposure: "deferred", toolExposure: { secret: "hidden" } } }, { createHttpTransport } = {}) {
+async function fixture(t, servers = { one: { command: "node" }, two: { command: "node", exposure: "deferred", toolExposure: { secret: "hidden" } } }, { createHttpTransport, userServers } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-routed-mcp-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cwd = path.join(root, "project"); fs.mkdirSync(path.join(cwd, ".pi"), { recursive: true });
@@ -14,7 +14,10 @@ async function fixture(t, servers = { one: { command: "node" }, two: { command: 
   const ctx = { cwd, hasUI: true, mode: "tui", isProjectTrusted: () => true, ui: { confirm: async () => true, notify() {} } };
   const store = new WorkspaceApprovalStore(root);
   await store.approve(readWorkspaceServers(ctx));
-  const approval = createWorkspaceApproval({ store }); await approval.initialize(ctx);
+  const agentDir = path.join(root, "agent"); fs.mkdirSync(agentDir);
+  const writeUser = (value) => fs.writeFileSync(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: value }));
+  if (userServers) writeUser(userServers);
+  const approval = createWorkspaceApproval({ store, agentDir }); await approval.initialize(ctx);
   let options, facade, planning = false, changes = 0;
   const definitions = new Map(), launches = [], handlers = new Map(), commands = new Map();
   const pi = {
@@ -39,7 +42,7 @@ async function fixture(t, servers = { one: { command: "node" }, two: { command: 
   const loaded = options.loadConfig(ctx);
   const connect = async (name) => { const entry = loaded.servers.find((entry) => entry.name === name); const transport = options.createTransport(entry, ctx.cwd, entry.config.url ? { token() { throw new Error("OAuth must not run"); } } : undefined); await transport.start(); return transport; };
   t.after(() => integration.close());
-  return { pi, integration, definitions, launches, client, options, facade, planning: (value) => { planning = value; }, changes: () => changes, connect, loaded, ctx, store, write, commands };
+  return { pi, integration, definitions, launches, client, options, facade, planning: (value) => { planning = value; }, changes: () => changes, connect, loaded, ctx, store, write, writeUser, commands };
 }
 
 const offering = (name, execute = async () => ({ content: [], details: undefined })) => ({ name, exposure: "direct", parameters: {}, execute });
@@ -147,4 +150,50 @@ test("HTTP uses approved endpoint, ignores upstream OAuth, and keeps mixed stdio
   assert.equal(f.definitions.get(names[0]).exposure, "hidden");
   assert.equal(await f.definitions.get(names[1]).execute(), "fixture-result"); assert.equal(await f.definitions.get(names[2]).execute(), "fixture-result");
   await f.integration.close();
+});
+
+test("user transports survive project revoke, but live config changes retire old handles without replay", async (t) => {
+  const f = await fixture(t, { project: { command: "node" } }, { userServers: { personal: { command: "node" } } });
+  const personal = await f.connect("personal"), project = await f.connect("project");
+  let calls = 0;
+  f.facade.registerTool(offering("mcp__personal__inspect", async () => { calls++; }));
+  f.facade.registerTool(offering("mcp__project__inspect"));
+  const old = f.definitions.get("mcp__personal__inspect");
+  await f.commands.get("mcp").handler("revoke", f.ctx);
+  assert.equal(project.closed, true); assert.equal(personal.closed, false);
+  await old.execute(); assert.equal(calls, 1);
+  f.writeUser({ personal: { command: "other" } });
+  await assert.rejects(old.execute(), /configuration changed/); assert.equal(calls, 1);
+  assert.equal(personal.closed, true);
+  await f.integration.ensureConnected(f.ctx); assert.equal(f.launches.length, 2);
+  const entry = f.options.loadConfig(f.ctx).servers[0];
+  const fresh = f.options.createTransport(entry, f.ctx.cwd); await fresh.start();
+  assert.deepEqual(f.launches.at(-1).argv, ["other"]);
+  await assert.rejects(old.execute(), /retired/);
+  assert.ok(f.pi.active.includes("read"));
+});
+
+test("user Serena never gains the planning inspection exception", async (t) => {
+  const f = await fixture(t, {}, { userServers: { serena: { command: "node", toolExposure: { get_symbols_overview: "direct" } } } });
+  await f.connect("serena"); f.planning(true);
+  const name = "mcp__serena__get_symbols_overview";
+  f.facade.registerTool(offering(name));
+  assert.equal(f.integration.isInspection(name), false);
+  assert.equal(f.definitions.get(name).exposure, "hidden");
+  await assert.rejects(f.definitions.get(name).execute(), /Planning mode/);
+});
+
+test("queued user stdio sends revalidate configuration before dispatch", async (t) => {
+  const f = await fixture(t, {}, { userServers: { personal: { command: "node" } } });
+  let release, sent = 0;
+  const hold = new Promise((resolve) => { release = resolve; });
+  f.client.openProcess = async () => ({ policyGeneration: f.client.policyGeneration, close: async () => {}, send: async () => { sent++; await hold; } });
+  const transport = await f.connect("personal");
+  const first = transport.send({ jsonrpc: "2.0", id: 1, method: "tools/call" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const queued = transport.send({ jsonrpc: "2.0", id: 2, method: "tools/call" });
+  const rejected = assert.rejects(queued, /configuration changed/);
+  f.writeUser({ personal: { command: "node", enabled: false } }); release();
+  await first; await rejected;
+  assert.equal(sent, 1); assert.equal(transport.closed, true);
 });

@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { createMcpExtension, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, createMcpExtension, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createWorkspaceApproval } from "./workspace-approval.mjs";
 import { installReviewedMcp } from "./routed-mcp.mjs";
 import { SERENA_INSPECTION_TOOLS } from "./serena-profile.mjs";
 
@@ -565,7 +566,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     routedMcp = installReviewedMcp(pi, {
       factory: createMcpExtension,
       createHttpTransport: dependencies.createHttpTransport ?? createInstalledHttpTransport,
-      approval: dependencies.mcpApproval,
+      approval: dependencies.mcpApproval ?? createWorkspaceApproval({ agentDir: getAgentDir() }),
       prepareLoadout,
       canDeclare: (_name: string, reviewedInspection: boolean) => !planningGuardActive() || reviewedInspection,
       onToolsChanged: () => {

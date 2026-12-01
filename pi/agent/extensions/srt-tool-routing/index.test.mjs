@@ -66,11 +66,15 @@ function createHarness(t, options = {}) {
     fs.mkdirSync(path.join(root, ".pi/routed-mcp"), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(root, ".pi/routed-mcp/approvals.json"), '{"version":99}', { mode: 0o600 });
   }
-  const workspaceRoot = options.projectMcp ? path.join(root, "project") : options.reviewedMcp ? SERENA_PROFILE.workspace : "/physical/workspace";
+  const workspaceRoot = options.projectMcp || options.userMcp ? path.join(root, "project") : options.reviewedMcp ? SERENA_PROFILE.workspace : "/physical/workspace";
   if (options.projectMcp) {
     fs.mkdirSync(path.join(workspaceRoot, ".pi"), { recursive: true });
     fs.writeFileSync(path.join(workspaceRoot, ".pi/mcp.json"), JSON.stringify({ mcpServers: options.projectMcp }));
   }
+  const agentDir = path.join(root, "agent"); fs.mkdirSync(agentDir);
+  const userFile = path.join(agentDir, "mcp.json");
+  if (options.userMcp) fs.writeFileSync(userFile, JSON.stringify({ mcpServers: options.userMcp }));
+  if (options.userMcp) fs.mkdirSync(workspaceRoot, { recursive: true });
   const handlers = new Map();
   const eventHandlers = new Map();
   const definitions = new Map();
@@ -138,7 +142,7 @@ function createHarness(t, options = {}) {
   const client = options.client ?? fakeClient();
   const mcpExecutions = [], channels = [];
   let offerings = [...SERENA_TOOLS, "execute_shell_command"];
-  if (options.reviewedMcp || options.projectMcp) {
+  if (options.reviewedMcp || options.projectMcp || options.userMcp) {
     const status = client.status.bind(client);
     client.status = async () => ({ ...await status(), workspaceRoot });
     client.openProcess = async (_argv, transportOptions) => {
@@ -190,7 +194,7 @@ function createHarness(t, options = {}) {
   let control;
   extensionModule.createSrtToolRoutingSandboxExtension({
     env,
-    mcpApproval: createWorkspaceApproval({ store: new WorkspaceApprovalStore(root) }),
+    mcpApproval: createWorkspaceApproval({ store: new WorkspaceApprovalStore(root), agentDir }),
     createHttpTransport: (options) => extensionModule.createInstalledHttpTransport(options, path.join(piPackageRoot, "dist/bundle/cli.js")),
     onControl: (value) => { control = value; },
     statusIntervalMs: options.statusIntervalMs,
@@ -246,6 +250,7 @@ function createHarness(t, options = {}) {
     client,
     env,
     handshake,
+    userFile,
     definitions,
     commands,
     channels,
@@ -1226,7 +1231,7 @@ test("canonical MCP inventory remains admitted across sandbox mode transitions",
   await harness.emit("session_shutdown", { reason: "quit" });
 });
 
-for (const count of [1, 2]) test(`actual extension and upstream manager connect ${count} local HTTP fixture(s)`, async (t) => {
+for (const scope of ["project", "user"]) for (const count of [1, 2]) test(`actual extension and upstream manager connect ${count} ${scope} local HTTP fixture(s)`, async (t) => {
   const { default: http } = await import("node:http");
   const calls = [];
   const server = http.createServer(async (req, res) => {
@@ -1245,7 +1250,8 @@ for (const count of [1, 2]) test(`actual extension and upstream manager connect 
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const projectMcp = Object.fromEntries(Array.from({ length: count }, (_, i) => [`local${i}`, { url: `http://127.0.0.1:${server.address().port}/mcp/${i}`, toolExposure: { hidden: "hidden" } }]));
-  const harness = createHarness(t, { projectMcp });
+  const configuration = scope === "user" ? { userMcp: projectMcp, projectTrusted: false, mcpApprove: false } : { projectMcp };
+  const harness = createHarness(t, configuration);
   await harness.emit("session_start", { reason: "startup" }); await harness.emit("before_agent_start");
   for (let i = 0; i < count; i++) {
     const result = await harness.runTool(`mcp__local${i}__echo`);
@@ -1254,9 +1260,15 @@ for (const count of [1, 2]) test(`actual extension and upstream manager connect 
     assert.equal(harness.definitions.has(`mcp__local${i}__hidden`), false);
   }
   assert.equal(harness.channels.length, 0);
+  await harness.commands.get("mcp").handler("revoke", harness.ctx);
+  assert.equal((await harness.runTool("mcp__local0__echo")).isError, scope !== "user");
+  if (scope === "user") {
+    fs.writeFileSync(harness.userFile, JSON.stringify({ mcpServers: {} }));
+    assert.equal((await harness.runTool("mcp__local0__echo")).isError, true);
+  }
   for (const reason of ["reload", "new", "resume", "fork"]) {
     await harness.emit("session_shutdown", { reason });
-    const replacement = createHarness(t, { projectMcp });
+    const replacement = createHarness(t, configuration);
     await replacement.emit("session_start", { reason });
     await replacement.emit("before_agent_start");
     const result = await replacement.runTool("mcp__local0__echo");
@@ -1264,8 +1276,35 @@ for (const count of [1, 2]) test(`actual extension and upstream manager connect 
     assert.match(JSON.stringify(result), /http-fixture-ok/);
     await replacement.emit("session_shutdown", { reason: "quit" });
   }
-  await harness.commands.get("mcp").handler("revoke", harness.ctx);
-  assert.equal((await harness.runTool("mcp__local0__echo")).isError, true);
-  assert.equal(calls.filter((method) => method === "tools/call").length, count + 4);
+  await harness.emit("session_shutdown", { reason: "quit" });
+});
+
+for (const options of [{ projectTrusted: false, mcpApprove: false }, { malformedApproval: true }]) {
+  test(`real manager connects unapproved user stdio independently: ${JSON.stringify(options)}`, async (t) => {
+    const harness = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } }, ...options });
+    await harness.emit("session_start", { reason: "startup" }); await harness.emit("before_agent_start");
+    assert.equal(harness.channels.length, 1);
+    assert.equal((await harness.runTool("mcp__personal__find_symbol")).isError, false);
+    await harness.control.setMode("off", harness.ctx);
+    assert.equal((await harness.runTool("mcp__personal__find_symbol")).isError, false);
+    assert.deepEqual(harness.channels[0].argv, ["/fixture/personal"]);
+    fs.writeFileSync(harness.userFile, JSON.stringify({ mcpServers: {} }));
+    assert.equal((await harness.runTool("mcp__personal__find_symbol")).isError, true);
+    assert.equal(harness.channels[0].closed, true);
+    await harness.emit("session_shutdown", { reason: "quit" });
+  });
+}
+
+test("explicit reconnect refreshes changed user definitions without replaying calls", async (t) => {
+  const harness = createHarness(t, { userMcp: { personal: { command: "/fixture/old" } }, projectTrusted: false, mcpApprove: false });
+  await harness.emit("session_start", { reason: "startup" }); await harness.emit("before_agent_start");
+  await harness.runTool("mcp__personal__find_symbol");
+  fs.writeFileSync(harness.userFile, JSON.stringify({ mcpServers: { personal: { command: "/fixture/new" } } }));
+  await harness.commands.get("mcp").handler("reconnect personal", harness.ctx);
+  await harness.emit("before_agent_start");
+  assert.equal(harness.channels[0].closed, true);
+  assert.deepEqual(harness.channels.at(-1).argv, ["/fixture/new"]);
+  assert.equal(harness.mcpExecutions.length, 1);
+  assert.equal((await harness.runTool("mcp__personal__find_symbol")).isError, false);
   await harness.emit("session_shutdown", { reason: "quit" });
 });
