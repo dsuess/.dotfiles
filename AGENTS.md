@@ -26,6 +26,12 @@ Always commit a plan document in the same commit as the changes that implement i
 
 - Herdr workspace labels that derive from a pane CWD must use display-only metadata, not `workspace rename`, because a custom workspace name disables Herdr's automatic CWD label updates. Herdr does not emit `workspace.updated` for ordinary shell directory changes; report those from a shell `chpwd`/`precmd` hook and use lifecycle hooks for focus changes.
 
+- For stack reviews, only newly authored commit-message `LGTM` can approve. Imported feedback never determines a new verdict or enters an outgoing payload.
+
+- Missing external attribution does not by itself require user input. First inspect checked snapshot and location evidence for unique ownership.
+
+- For Graphite stack discovery, honor every configured trunk in `trunks`, not only the primary `trunk`. A PR against an integration branch with no parent PR requires that branch to be registered as a trunk; merge readiness is unrelated.
+
 ## Installation
 
 Never run `./install.sh` inside a sandboxed harness session. Run installation and deployment only from an ordinary host terminal. The installer changes home-directory files and requires the real host environment.

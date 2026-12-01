@@ -176,6 +176,10 @@ class Metadata:
     trunk: str
     parents: dict
     prs: dict
+    trunks: frozenset = frozenset()
+
+    def is_trunk(self, branch):
+        return branch == self.trunk or branch in self.trunks
 
 
 def read_graphite(common):
@@ -187,6 +191,12 @@ def read_graphite(common):
         raise ReviewError("Unsupported Graphite config: missing trunk; run gt init")
     if not isinstance(pr_info, dict) or not isinstance(pr_info.get("prInfos"), list):
         raise ReviewError("Unsupported Graphite PR metadata: missing prInfos; refresh with gt get")
+    configured_trunks = config.get('trunks', [{'name': config['trunk']}])
+    if (not isinstance(configured_trunks, list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get('name'), str) and entry['name']
+            for entry in configured_trunks)):
+        raise ReviewError('Unsupported Graphite config: invalid trunks')
+    trunks = frozenset([config['trunk']] + [entry['name'] for entry in configured_trunks])
     database = common / ".graphite_metadata.db"
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
@@ -213,12 +223,12 @@ def read_graphite(common):
     for branch in parents:
         seen = set()
         cursor = branch
-        while cursor in parents:
+        while cursor in parents and cursor not in trunks:
             if cursor in seen:
                 raise ReviewError("Cycle in Graphite branch ancestry")
             seen.add(cursor)
             cursor = parents[cursor]
-        if cursor not in {None, config["trunk"]}:
+        if cursor is not None and cursor not in trunks:
             raise ReviewError(f"Missing Graphite parent metadata: {cursor}")
         for child in children_by_branch[branch]:
             if child not in parents or parents[child] != branch:
@@ -235,7 +245,7 @@ def read_graphite(common):
             raise ReviewError("Duplicate Graphite PR mapping")
         prs[branch] = entry
         numbers.add(entry["prNumber"])
-    return Metadata(config["trunk"], parents, prs)
+    return Metadata(config["trunk"], parents, prs, trunks)
 
 
 def validate_session(session, checkout, head, commits):
@@ -407,7 +417,7 @@ def stack_members(metadata, linked_number):
         raise ReviewError(f'PR #{linked_number} is not open')
     ancestors = []
     cursor = linked
-    while cursor != metadata.trunk:
+    while not metadata.is_trunk(cursor):
         if cursor not in metadata.prs:
             raise ReviewError(f'Missing Graphite PR mapping for {cursor}')
         pr = metadata.prs[cursor]
@@ -507,7 +517,7 @@ def stack_refs(metadata, linked_number):
         return set()
     branches = {linked[0]}
     cursor = metadata.parents.get(linked[0])
-    while cursor is not None and cursor != metadata.trunk:
+    while cursor is not None and not metadata.is_trunk(cursor):
         branches.add(cursor)
         cursor = metadata.parents.get(cursor)
     frontier = [linked[0]]
@@ -543,7 +553,8 @@ def graphite_refresh(repo, checkout, remote, target):
     # Preflight only branches gt get may move for this PR: its head, trunk, and stack. gt get must never discard divergence.
     scope = {config['trunk'], pr_details(target, target.number)['head']['ref']}
     if not fresh:
-        scope |= stack_refs(read_graphite(repo.common), target.number)
+        metadata = read_graphite(repo.common)
+        scope |= metadata.trunks | stack_refs(metadata, target.number)
     progress(f'Checking remote ancestry for: {", ".join(sorted(scope))}')
     heads = run(['git', 'ls-remote', '--heads', remote], context)
     for line in heads.splitlines():
@@ -1006,6 +1017,31 @@ class Cancelled(ReviewError):
     pass
 
 
+def snapshot_ownership(path, line, comment, prs, diffs):
+    """Infer ownership only from unique checked snapshot evidence."""
+    if len(prs) == 1:
+        return prs[0]
+    candidates = [pr for pr in prs if path in diffs[pr['number']]]
+    if len(candidates) == 1:
+        return candidates[0]
+    if line is None:
+        return None
+    side = comment['side'] or 'new'
+    context = comment['line_context']
+    matches = []
+    for pr in candidates:
+        files = diffs[pr['number']]
+        if inline_location(files, path, line, side, comment['line_range']) is None:
+            continue
+        if context is not None:
+            coordinate = context[side + '_line']
+            if ((coordinate is not None and coordinate != line) or
+                    files[path]['sides'][side][line] != context['content']):
+                continue
+        matches.append(pr)
+    return matches[0] if len(matches) == 1 else None
+
+
 def ownership(comment, state, scoped_pr=None):
     assignment = state['assignments'].get(comment['id'])
     if assignment == 'skip':
@@ -1073,6 +1109,8 @@ def build_actions(session, state):
             continue
         synthetic = synthetic_commit(path, comment, snapshot, state['checkout'])
         scoped = synthetic or by_sha.get(comment['commit_id'])
+        if scoped is None and comment['id'] not in state['assignments']:
+            scoped = snapshot_ownership(path, line, comment, snapshot['prs'], diffs)
         pr = ownership(comment, state, scoped)
         if pr is None:
             continue
@@ -1084,7 +1122,7 @@ def build_actions(session, state):
                 action['approve'] = True
         else:
             placement = comment_placement(path, line, comment, pr, diffs[pr['number']], state,
-                                          unscoped=comment['commit_id'] is None)
+                                          unscoped=scoped is None)
             if placement == 'skip':
                 continue
             if placement == 'summary':

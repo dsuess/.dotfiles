@@ -124,6 +124,21 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(data.prs["one"]["prNumber"], 1)
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir()})
 
+    def test_additional_trunk_stack(self):
+        self.metadata()
+        (self.root / '.graphite_repo_config').write_text(json.dumps({
+            'trunk': 'main', 'trunks': [{'name': 'main'}, {'name': 'integration'}]}))
+        path = self.root / '.graphite_pr_info'
+        data = json.loads(path.read_text())
+        data['prInfos'][0]['baseRefName'] = 'integration'
+        path.write_text(json.dumps(data))
+        with closing(sqlite3.connect(self.root / '.graphite_metadata.db')) as db:
+            db.execute("UPDATE branch_metadata SET parent_branch_name='integration'")
+            db.commit()
+        metadata = m.read_graphite(self.root)
+        self.assertEqual([p['prNumber'] for p in m.stack_members(metadata, 1)], [1])
+        self.assertEqual(m.stack_refs(metadata, 1), {'one'})
+
     def test_missing_metadata_no_fallback(self):
         with patch.object(m, "run") as run, self.assertRaises(m.ReviewError):
             m.read_graphite(self.root)
@@ -395,13 +410,24 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(outgoing['body'],'[DEFECT] File-level: fix');self.assertEqual(outgoing['line'],1)
         self.assertEqual(m.formatted_comment(c,False,{}),'fix')
 
-    def test_unscoped_ownership_and_placement(self):
+    def test_unscoped_single_pr_needs_no_prompts(self):
+        for path,line in [(None,None),('code',None),('code',2)]:
+            with self.subTest(path=path,line=line):
+                self.data['review_comments']=[]
+                self.data['files']['code']=m.file_review('code','added')
+                c=self.add('fix',path,line);c['commit_id']=None
+                with patch.object(m,'choose',side_effect=AssertionError('unnecessary prompt')):
+                    actions=self.actions()
+                self.assertEqual(actions[0]['number'],1)
+                self.assertEqual(actions[0]['source_ids'],[c['id']])
+
+    def test_unscoped_saved_placement_is_preserved(self):
         c=self.add('fix','code',2);c['commit_id']=None
-        with patch.object(m,'choose',side_effect=[self.pr,'summary']):
+        self.state['assignments'][c['id']]={'pr':1,'placement':'summary'}
+        with patch.object(m,'choose',side_effect=AssertionError('saved placement')):
             actions=self.actions()
         self.assertEqual(actions[0]['payload']['comments'],[])
         self.assertIn('code:2',actions[0]['payload']['body'])
-        with patch.object(m,'choose') as choose:self.actions();choose.assert_not_called()
 
     def test_skip_and_cancel_and_invalid_location(self):
         c=self.add('fix','code',99)
@@ -423,6 +449,178 @@ class Verdicts(unittest.TestCase):
         with patch.object(m,'run_tui',side_effect=m.ReviewError('TUI error')),patch.object(m,'api') as api,self.assertRaises(m.ReviewError):
             m.review_loop(self.root,self.state,m.Target('o','r',1))
         api.assert_not_called()
+
+
+class Ownership(unittest.TestCase):
+    setUp = Verdicts.setUp
+    add = Verdicts.add
+    actions = Verdicts.actions
+
+    def stack(self):
+        self.second=dict(self.pr,number=2,sha='b'*40,parent=self.sha,title='Two')
+        self.state['snapshot']['prs'].append(self.second)
+        self.state['snapshot']['commits'].append(self.second['sha'])
+        self.state['snapshot']['tip']=self.second['sha']
+
+    def file(self,new=None,old=None,hunks=None):
+        sides={'old':old or {},'new':new or {}}
+        return dict(path='code',sides=sides,
+                    hunks=hunks or {side:{n:0 for n in lines} for side,lines in sides.items()})
+
+    def build(self,diffs,choices=None):
+        with patch.object(m,'diff_locations',side_effect=lambda checkout,pr:diffs[pr['number']]),patch.object(m,'choose',side_effect=choices or AssertionError('unnecessary prompt')) as choose:
+            actions=self.actions()
+        return actions,choose
+
+    def test_unique_file_inline_and_file_level(self):
+        self.stack()
+        for line in (None,2):
+            with self.subTest(line=line):
+                self.data['files']['code']=m.file_review('code','added')
+                c=self.add('fix','code',line);c['commit_id']=None
+                actions,_=self.build({1:{},2:{'code':self.file(new={2:'second'})}})
+                self.assertEqual(actions[0]['number'],2)
+                self.assertEqual(actions[0]['payload']['comments'][0]['line'],2)
+                self.assertEqual(self.state['assignments'],{})
+
+    def test_unique_checked_anchor_and_sides(self):
+        self.stack()
+        for side in ('old','new'):
+            with self.subTest(side=side):
+                self.data['files']['code']=m.file_review('code','modified')
+                c=self.add('fix','code',2);c.update(commit_id=None,side=side)
+                first=self.file(new={1:'one',2:'two'},old={1:'one'})
+                second=self.file(new={3:'three'},old={2:'two'})
+                actions,_=self.build({1:{'code':first},2:{'code':second}})
+                self.assertEqual(actions[0]['number'],1 if side=='new' else 2)
+                self.assertEqual(actions[0]['payload']['comments'][0]['side'],'RIGHT' if side=='new' else 'LEFT')
+
+    def test_unique_file_invalid_anchor_still_requires_placement(self):
+        self.stack()
+        c=self.add('fix','code',99);c['commit_id']=None
+        actions,choose=self.build({1:{},2:{'code':self.file(new={2:'second'})}},['summary'])
+        self.assertEqual(actions[0]['number'],2)
+        self.assertEqual(choose.call_count,1)
+        self.assertEqual(choose.call_args.args[0],'Choose placement:')
+
+    def test_synthetic_attribution_in_multi_pr_stack(self):
+        self.stack()
+        c=self.add('LGTM',self.path);c['commit_id']=None
+        actions,_=self.build({1:{},2:{}})
+        self.assertEqual(actions[0]['number'],1)
+        self.assertEqual(actions[0]['payload']['event'],'APPROVE')
+        c['commit_id']=self.second['sha']
+        with self.assertRaisesRegex(m.ReviewError,'conflicts'):
+            self.build({1:{},2:{}})
+
+    def test_ambiguous_skip_cancel_and_resume(self):
+        self.stack()
+        c=self.add('summary');c['commit_id']=None
+        actions,choose=self.build({1:{},2:{}},['skip'])
+        self.assertEqual(actions,[]);self.assertEqual(choose.call_count,1)
+        self.assertEqual(self.build({1:{},2:{}})[0],[])
+        self.state['assignments']={}
+        with self.assertRaises(m.Cancelled):
+            self.build({1:{},2:{}},['cancel'])
+        actions,choose=self.build({1:{},2:{}},[self.second])
+        resumed,_=self.build({1:{},2:{}})
+        self.assertEqual(actions,resumed)
+
+    def test_shared_file_context_disambiguates(self):
+        self.stack()
+        c=self.add('fix','code',2);c.update(commit_id=None,line_context=dict(new_line=2,old_line=None,content='second'))
+        actions,_=self.build({1:{'code':self.file(new={2:'second'})},2:{'code':self.file(new={2:'different'})}})
+        self.assertEqual(actions[0]['number'],1)
+
+    def test_range_requires_all_lines_in_one_hunk(self):
+        self.stack()
+        c=self.add('fix','code',3);c.update(commit_id=None,line_range=dict(start=2,end=3))
+        first=self.file(new={2:'two',3:'three'})
+        for second in (self.file(new={3:'three'}),
+                       self.file(new={2:'two',3:'three'},hunks={'old':{},'new':{2:0,3:1}})):
+            with self.subTest(second=second):
+                actions,_=self.build({1:{'code':first},2:{'code':second}})
+                self.assertEqual(actions[0]['number'],1)
+                self.assertEqual(actions[0]['payload']['comments'][0]['start_line'],2)
+
+    def test_ambiguous_feedback_keeps_assignment_and_placement_prompts(self):
+        self.stack()
+        files={'code':self.file(new={2:'same',3:'same'},old={2:'old'})}
+        cases=[(None,None,{}),('code',None,{}),('code',2,{}),
+               ('code',2,dict(side='old')),('code',3,dict(line_range=dict(start=2,end=3))),
+               ('code',2,dict(line_context=dict(new_line=2,old_line=None,content='same')))]
+        for path,line,values in cases:
+            with self.subTest(path=path,line=line,values=values):
+                self.data['review_comments']=[];self.data['files']['code']=m.file_review('code','modified')
+                self.state['assignments']={}
+                c=self.add('fix',path,line);c.update(commit_id=None,**values)
+                actions,choose=self.build({1:files,2:files},[self.second,'inline'])
+                self.assertEqual(actions[0]['number'],2)
+                self.assertEqual(choose.call_count,1 if path is None else 2)
+                self.assertEqual(self.state['assignments'][c['id']]['pr'],2)
+
+    def test_invalid_anchors_and_context_do_not_infer_shared_owner(self):
+        self.stack()
+        diffs={1:{'code':self.file(new={2:'second',3:'third'})},2:{'code':self.file(new={4:'fourth'})}}
+        cases=[(99,{}),(2,dict(line_range=dict(start=1,end=2))),
+               (2,dict(line_context=dict(new_line=2,old_line=None,content='stale'))),
+               (2,dict(line_context=dict(new_line=3,old_line=None,content='second')))]
+        for line,values in cases:
+            with self.subTest(line=line,values=values):
+                self.data['files']['code']=m.file_review('code','modified');self.state['assignments']={}
+                c=self.add('fix','code',line);c.update(commit_id=None,**values)
+                actions,choose=self.build(diffs,[self.pr,'summary'])
+                self.assertEqual(choose.call_count,2)
+                self.assertEqual(actions[0]['payload']['comments'],[])
+
+    def test_saved_assignment_beats_inference_and_skip_stays_skipped(self):
+        self.stack()
+        c=self.add('fix','code',2);c['commit_id']=None
+        diffs={1:{'code':self.file(new={2:'second'})},2:{}}
+        self.state['assignments'][c['id']]={'pr':2,'placement':'summary'}
+        actions,_=self.build(diffs)
+        self.assertEqual(actions[0]['number'],2)
+        self.state['assignments'][c['id']]='skip'
+        self.assertEqual(self.build(diffs)[0],[])
+        self.state['assignments'][c['id']]={'pr':99}
+        with self.assertRaisesRegex(m.ReviewError,'does not belong'):
+            self.build(diffs)
+
+    def test_explicit_attribution_beats_inference_and_rejects_conflict(self):
+        self.stack()
+        c=self.add('fix','code',2)
+        diffs={1:{'code':self.file(new={2:'second'})},2:{'code':self.file(new={3:'third'})}}
+        actions,_=self.build(diffs)
+        self.assertEqual(actions[0]['number'],1)
+        self.state['assignments'][c['id']]={'pr':2}
+        with self.assertRaisesRegex(m.ReviewError,'conflicts'):
+            self.build(diffs)
+
+    def test_imports_and_receipts_never_reach_resolver(self):
+        self.stack()
+        for values in (dict(lifecycle_state='submitted'),dict(id='import-locked'),dict(id='tracked-import'),dict(id='sent')):
+            self.data['review_comments']=[]
+            c=self.add('LGTM');c.update(commit_id=None,**values)
+            self.state['imports']={'tracked-import':{}}
+            self.state['receipts']=[dict(source_ids=['sent'])]
+            with patch.object(m,'snapshot_ownership',side_effect=AssertionError('excluded feedback')):
+                self.assertEqual(self.build({1:{},2:{}})[0],[])
+
+    def test_real_stack_unique_file_and_checked_anchor(self):
+        (self.root/'code').write_text('first\nchanged\n')
+        (self.root/'unique').write_text('unique\n')
+        git(self.root,'add','code','unique')
+        git(self.root,'-c','user.name=test','-c','user.email=test@example.com','commit','-qm','two')
+        self.stack();self.second['sha']=git(self.root,'rev-parse','HEAD')
+        self.state['snapshot']['commits'][-1]=self.second['sha'];self.state['snapshot']['tip']=self.second['sha']
+        self.data['files']['unique']=m.file_review('unique','added')
+        c=self.add('unique fix','unique',1);c['commit_id']=None
+        c=self.add('first fix','code',2);c.update(commit_id=None,line_context=dict(new_line=2,old_line=None,content='second'))
+        with patch.object(m,'choose',side_effect=AssertionError('unnecessary prompt')):
+            actions=self.actions()
+        self.assertEqual([action['number'] for action in actions],[1,2])
+        self.assertEqual(actions[0]['payload']['comments'][0]['body'],'first fix')
+        self.assertEqual(actions[1]['payload']['comments'][0]['body'],'unique fix')
 
 
 class Submission(Verdicts):
