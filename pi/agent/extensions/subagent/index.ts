@@ -5,7 +5,7 @@ import {
 	getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { isInheritedPlanningMode, runSubagent } from "./runtime.js";
+import { runSubagent } from "./runtime.js";
 import {
 	createRunUiManager,
 	inferRole,
@@ -17,7 +17,6 @@ import {
 
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const MAX_PARTIAL_ACTIVITY = 50;
-const PLAN_MODE_WORKFLOW_STATE_EVENT = "plan-mode:workflow-state";
 
 const SubagentParameters = Type.Object({
 	prompt: Type.String({
@@ -46,7 +45,7 @@ interface ChildOptions {
 	systemPrompt: string;
 	activeTools: string[];
 	cwd: string;
-	planningMode: boolean;
+	childPolicy: { role: string; files: string[]; cwd: string };
 	signal: AbortSignal;
 	onActivity: (activity: SubagentActivity) => void;
 }
@@ -84,13 +83,8 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 
 	return function subagentExtension(pi: ExtensionAPI): void {
 		const controllers = new Map<string, AbortController>();
-		let planningGuardActive = false;
 		let runUi: ReturnType<typeof createRunUiManager> | undefined;
 		let nextOrdinal = 1;
-
-		pi.events.on(PLAN_MODE_WORKFLOW_STATE_EVENT, (data: unknown) => {
-			planningGuardActive = (data as { mode?: string } | undefined)?.mode === "planning";
-		});
 
 		const getRunUi = (ctx: ExtensionContext) => {
 			if (ctx.mode !== "tui") return undefined;
@@ -104,7 +98,7 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 			description: [
 				"Run one isolated, ephemeral child Pi task and return its final report.",
 				"The child inherits the parent model, thinking level, effective system instructions, working directory, and active tool allowlist unless model or thinkingLevel is overridden.",
-				"Nested delegation and parent workflow tools are unavailable. Live activity is coalesced; icons appear only in result status headers and the below-editor active-run row. Output is bounded; complete oversized output is retained in a secure temporary file.",
+				"Public children are inspection scouts; use the spec scheduler for owned implementation. Nested delegation and parent workflow tools are unavailable. Live activity is coalesced; icons appear only in result status headers and the below-editor active-run row. Output is bounded; complete oversized output is retained in a secure temporary file.",
 			].join(" "),
 			promptSnippet: "Delegate one independent task to an isolated child Pi run",
 			promptGuidelines: [
@@ -130,7 +124,6 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 				const thinkingLevel = params.thinkingLevel ?? ctx.thinkingLevel;
 				const systemPrompt = ctx.getSystemPrompt();
 				const activeTools = pi.getActiveTools();
-				const planningMode = isInheritedPlanningMode(planningGuardActive, systemPrompt);
 				const role = inferRole(params.prompt);
 				const taskSummary = normalizeTaskSummary(params.prompt);
 				const ordinal = nextOrdinal++;
@@ -159,7 +152,7 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 						systemPrompt,
 						activeTools,
 						cwd: ctx.cwd,
-						planningMode,
+						childPolicy: { role: "scout", files: [], cwd: ctx.cwd },
 						signal: controller.signal,
 						onActivity(item) {
 							activity.push(item);

@@ -42,22 +42,21 @@ RIGHT (vertical):
 
 ## Workflow
 
-### 1. Planning
+### 1. Derive tests from agreed behavior
 
-When exploring the codebase, use the project's domain glossary so that test names and interface vocabulary match the project's language, and respect ADRs in the area you're touching.
+Use the agreed specification and assigned task as the authority for behavior,
+interfaces, constraints and test priorities. Respect the project's glossary and ADRs.
+List observable behaviors to check, including the relevant acceptance criteria and
+regressions. Do not ask for approval of an implementation plan or routine test choices.
 
-Before writing any code:
+Investigate missing facts yourself. If an unresolved decision changes observable
+behavior, report it to the coordinator to batch with other user-owned decisions;
+a delegated worker must not interview the user. Stay within assigned file ownership.
+If required test files are outside ownership, report that blocker before editing.
 
-- [ ] Confirm with user what interface changes are needed
-- [ ] Confirm with user which behaviors to test (prioritize)
-- [ ] Identify opportunities for [deep modules](deep-modules.md) (small interface, deep implementation)
-- [ ] Design interfaces for [testability](interface-design.md)
-- [ ] List the behaviors to test (not implementation steps)
-- [ ] Get user approval on the plan
-
-Ask: "What should the public interface look like? Which behaviors are most important to test?"
-
-**You can't test everything.** Confirm with the user exactly which behaviors matter most. Focus testing effort on critical paths and complex logic, not every possible edge case.
+Prefer existing interfaces and test seams. Consult [interface-design.md](interface-design.md)
+and [deep-modules.md](deep-modules.md) only when a necessary in-scope change needs them;
+they are not invitations to redesign the surrounding system.
 
 ### 2. Tracer Bullet
 
@@ -88,12 +87,11 @@ Rules:
 
 ### 4. Refactor
 
-After all tests pass, look for [refactor candidates](refactoring.md):
+After tests pass, consider [refactor candidates](refactoring.md) only within the assigned change:
 
 - [ ] Extract duplication
-- [ ] Deepen modules (move complexity behind simple interfaces)
-- [ ] Apply SOLID principles where natural
-- [ ] Consider what new code reveals about existing code
+- [ ] Simplify only code changed for the requirement; avoid speculative abstractions
+- [ ] Leave unrelated design improvements out of scope
 - [ ] Run tests after each refactor step
 
 **Never refactor while RED.** Get to GREEN first.

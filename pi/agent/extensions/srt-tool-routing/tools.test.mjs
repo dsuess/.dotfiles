@@ -97,12 +97,12 @@ test("trusted host effects are explicit source-controlled data", () => {
   assert.match(effects.ketch_search.join(" "), /public network research/);
   assert.match(effects.ask_user_question.join(" "), /user interaction/);
   assert.match(effects.subagent.join(" "), /child Pi/);
-  assert.match(effects.plan_progress.join(" "), /plan\/ledger persistence/);
+  assert.match(effects.run_workflow.join(" "), /spec\/run\/evidence persistence/);
   assert.match(effects.mcp_list.join(" "), /read-only.*configuration metadata/);
   assert.match(effects.mcp_list.join(" "), /no server execution or connections/);
   assert.deepEqual(Object.keys(effects).sort(), [
-    "ask_user_question", "complete_plan", "complete_stage", "ketch_code", "ketch_crawl",
-    "ketch_docs", "ketch_scrape", "ketch_search", "mcp_list", "plan_progress", "session_history", "subagent", "show_plan",
+    "ask_user_question", "ketch_code", "ketch_crawl",
+    "ketch_docs", "ketch_scrape", "ketch_search", "mcp_list", "run_workflow", "session_history", "subagent", "show_spec",
   ].sort());
 });
 

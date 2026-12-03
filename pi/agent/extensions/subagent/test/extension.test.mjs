@@ -5,13 +5,13 @@ import { createPiJiti } from "../../../../test-helpers.mjs";
 const jiti = await createPiJiti(import.meta.url);
 const extensionModule = await jiti.import(new URL("../index.ts", import.meta.url).pathname);
 
-function createHarness({ runChild, env = {}, guardMode = "planning" } = {}) {
+function createHarness({ runChild, env = {}, guardMode = "normal" } = {}) {
 	const handlers = new Map();
 	const eventHandlers = new Map();
 	const tools = [];
 	const widgetCalls = [];
 	let activeTools = [
-		"read", "bash", "subagent", "show_plan", "plan_progress", "complete_plan", "complete_stage",
+		"read", "bash", "subagent", "show_spec", "run_workflow",
 	];
 	const pi = {
 		registerTool(definition) { tools.push(definition); },
@@ -27,7 +27,6 @@ function createHarness({ runChild, env = {}, guardMode = "planning" } = {}) {
 		},
 	};
 	extensionModule.createSubagentExtension({ runChild, env })(pi);
-	pi.events.emit("plan-mode:workflow-state", { mode: guardMode });
 	const theme = {
 		fg: (_color, text) => text,
 		bg: (_color, text) => text,
@@ -42,7 +41,7 @@ function createHarness({ runChild, env = {}, guardMode = "planning" } = {}) {
 		hasUI: true,
 		model: { provider: "openai-codex", id: "gpt-5.6-sol" },
 		thinkingLevel: "xhigh",
-		getSystemPrompt: () => "prefix\n[PI PLANNING MODE ACTIVE]\nread-only planning",
+		getSystemPrompt: () => "parent effective system prompt",
 		ui: {
 			theme,
 			setWidget(...args) { widgetCalls.push(args); },
@@ -71,7 +70,7 @@ test("registers exactly one strict prompt/model/thinkingLevel subagent tool sche
 	assert.equal(tool.parameters.properties.tools, undefined);
 });
 
-test("inherits model, thinking, effective prompt, active tools, and planning mode automatically", async () => {
+test("inherits model, thinking, effective prompt, active tools, and inspection policy automatically", async () => {
 	let request;
 	const updates = [];
 	const harness = createHarness({
@@ -99,12 +98,12 @@ test("inherits model, thinking, effective prompt, active tools, and planning mod
 		prompt: "Inspect README",
 		model: "openai-codex/gpt-5.6-sol",
 		thinkingLevel: "xhigh",
-		systemPrompt: "prefix\n[PI PLANNING MODE ACTIVE]\nread-only planning",
+		systemPrompt: "parent effective system prompt",
 		activeTools: [
-			"read", "bash", "subagent", "show_plan", "plan_progress", "complete_plan", "complete_stage",
+			"read", "bash", "subagent", "show_spec", "run_workflow",
 		],
 		cwd: "/workspace/project",
-		planningMode: true,
+		childPolicy: { role: "scout", files: [], cwd: "/workspace/project" },
 		signal: request.signal,
 		onActivity: request.onActivity,
 	});
@@ -123,20 +122,6 @@ test("inherits model, thinking, effective prompt, active tools, and planning mod
 	assert.match(activeRows, /Inspect README/);
 	assert.doesNotMatch(activeRows, /📖|reading|README\.md/, "activity does not replace the fixed role/task row");
 	assert.equal(harness.widgetCalls.at(-1)[1], undefined, "widget clears when the run leaves the map");
-});
-
-test("globally active show_plan does not imply an inherited planning guard", async () => {
-	let request;
-	const harness = createHarness({
-		guardMode: "normal",
-		runChild: async (options) => {
-			request = options;
-			return { output: "ok", details: { status: "completed", model: options.model, activity: [], finalText: "ok" } };
-		},
-	});
-	await harness.tools[0].execute("normal-child", { prompt: "Inspect" }, undefined, undefined, harness.ctx);
-	assert.ok(request.activeTools.includes("show_plan"));
-	assert.equal(request.planningMode, false);
 });
 
 test("model and thinking overrides are independent of inherited defaults and restrictions", async (t) => {
@@ -159,9 +144,9 @@ test("model and thinking overrides are independent of inherited defaults and res
 		assert.equal(request.model, "anthropic/claude-sonnet");
 		assert.equal(request.thinkingLevel, "xhigh");
 		assert.deepEqual(request.activeTools, [
-			"read", "bash", "subagent", "show_plan", "plan_progress", "complete_plan", "complete_stage",
+			"read", "bash", "subagent", "show_spec", "run_workflow",
 		]);
-		assert.equal(request.planningMode, true);
+		assert.equal(request.childPolicy.role, "scout");
 	});
 
 	await t.test("thinking only", async () => {

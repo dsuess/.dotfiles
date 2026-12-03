@@ -41,10 +41,6 @@ export function splitChildCapabilities(activeTools = [], options = {}) {
   });
 }
 
-export function isInheritedPlanningMode(guardActive = false, systemPrompt = "") {
-  return guardActive === true && /\[PI PLANNING MODE ACTIVE\]/.test(systemPrompt);
-}
-
 export function childToolCliArgs(capabilities, env = {}) {
   if (env.PI_SRT_ROUTING === "1" || env.PI_SRT_ROUTING_SANDBOX === "1") {
     // --tools also filters replacements; routing applies private allowlists

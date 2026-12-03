@@ -16,11 +16,13 @@ Always commit a plan document in the same commit as the changes that implement i
 
 ## Correction lessons
 
+- Keep `graphite-pr-comments` independent of the generic autonomous development workflow; do not modify it as part of Pi spec/worker/reviewer instruction changes.
+
 - Deploy Obsidian settings with Stow without Git cleanliness or drift gates. Let Obsidian manage plugin code; track and deploy only selected plugin `data.json` settings.
 
 - Strip `PI_LAUNCHER_CHAIN` from routed guest environments and controller operation environments, including caller overrides. It belongs to one launcher exec chain, not independent descendant commands; keep launcher recursion checks intact.
 
-- Keep durable planning candidates, approvals, and execution records independent of the mutation guard. Use model-directed candidate presentation without coupling workflow state to guard state.
+- Keep spec agreement, durable execution records, and sandbox authority separate. Review the specification with the user; implementation plans and code review belong to the autonomous workflow.
 
 - When a controller setting is read from an environment variable, add it to `spawnController()`'s explicit environment allowlist and test that forwarding.
 

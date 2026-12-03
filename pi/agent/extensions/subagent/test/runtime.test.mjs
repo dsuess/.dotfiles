@@ -12,7 +12,6 @@ import {
 	classifyActivity,
 	createJsonlParser,
 	filterChildTools,
-	isInheritedPlanningMode,
 	runSubagent,
 } from "../runtime.js";
 
@@ -100,27 +99,14 @@ function baseOptions(overrides = {}) {
 		systemPrompt: "PARENT EFFECTIVE SYSTEM PROMPT",
 		activeTools: ["read", "bash"],
 		cwd: "/workspace/project",
-		planningMode: false,
 		...overrides,
 	};
 }
 
 test("filters recursive, parent-workflow, duplicate, and untrusted tools", () => {
 	assert.deepEqual(filterChildTools([
-		"read", "subagent", "bash", "show_plan", "plan_progress", "complete_plan", "complete_stage", "read", "unknown_tool",
+		"read", "subagent", "bash", "show_spec", "run_workflow", "read", "unknown_tool",
 	]), ["read", "bash"]);
-});
-
-test("planning inheritance requires both the active guard and effective planning prompt", () => {
-	const prompt = "prefix\n[PI PLANNING MODE ACTIVE]\nplanning rules";
-	assert.equal(isInheritedPlanningMode(true, prompt), true);
-	assert.equal(isInheritedPlanningMode(false, prompt), false);
-	assert.equal(isInheritedPlanningMode(true, "ordinary prompt with globally active show_plan"), false);
-});
-
-test("filters a legacy submit_plan capability without confusing it for the guard", () => {
-	assert.deepEqual(filterChildTools(["read", "submit_plan"]), ["read"]);
-	assert.equal(isInheritedPlanningMode(false, "ordinary prompt"), false);
 });
 
 test("incremental JSONL parsing handles split, multiple, trailing, malformed, and non-event records", () => {
@@ -191,8 +177,7 @@ test("constructs an inherited ephemeral child, sends the task only on stdin, and
 	};
 	try {
 		const result = await runSubagent(baseOptions({
-			activeTools: ["read", "subagent", "bash", "show_plan", "plan_progress", "complete_plan", "complete_stage"],
-			planningMode: true,
+			activeTools: ["read", "subagent", "bash", "show_spec", "run_workflow"],
 		}), {
 			piCommand: "/fake/pi",
 			tmpRoot,
@@ -233,7 +218,6 @@ test("constructs an inherited ephemeral child, sends the task only on stdin, and
 		assert.match(promptSnapshot.text, /cannot invoke nested/i);
 		assert.match(promptSnapshot.text, /parent-session workflow tools/i);
 		assert.equal(spawnCall.options.env.PI_SUBAGENT_CHILD, "1");
-		assert.equal(spawnCall.options.env.PI_SUBAGENT_PLANNING, "1");
 		assert.equal(spawnCall.options.env.PI_SRT_ROUTING_BUILTIN_TOOLS, "read,bash");
 		assert.equal(spawnCall.options.env.PI_SANDBOX_PROFILE, "inherited-profile");
 		assert.equal(spawnCall.options.env.PI_SRT_ROUTING_SANDBOX, "1");
@@ -281,7 +265,7 @@ test("passes trusted host adapters only through the private post-handshake allow
 test("keeps native built-ins disabled when no child capability is inherited", async () => {
 	const proc = new FakeProcess();
 	let args;
-	await runSubagent(baseOptions({ activeTools: ["subagent", "show_plan", "plan_progress"] }), {
+	await runSubagent(baseOptions({ activeTools: ["subagent", "show_spec", "run_workflow"] }), {
 		baseEnv: { PI_SRT_ROUTING_SANDBOX: "1" },
 		spawnImpl(_command, childArgs) {
 			args = childArgs;
@@ -299,7 +283,7 @@ test("selects native or routed tools from the child base environment without mut
 		[{ }, ["read", "grep", "find", "ls", "write", "subagent", "mcp__x__y"], ["--tools", "read,grep,find,ls,write", "--no-mcp"]],
 		[{ PI_SRT_ROUTING: "", PI_SRT_ROUTING_SANDBOX: "0" }, ["read", "grep", "find", "ls"], ["--tools", "read,grep,find,ls", "--no-mcp"]],
 		[{ PI_SRT_ROUTING: "true" }, ["ketch_search"], ["--tools", "ketch_search", "--no-mcp"]],
-		[{ PI_SRT_ROUTING_SANDBOX: "false" }, ["subagent", "show_plan", "mcp__x__y"], ["--no-tools", "--no-mcp"]],
+		[{ PI_SRT_ROUTING_SANDBOX: "false" }, ["subagent", "show_spec", "mcp__x__y"], ["--no-tools", "--no-mcp"]],
 		[{ PI_SRT_ROUTING: "1" }, ["read", "ketch_search"], ["--no-builtin-tools"]],
 		[{ PI_SRT_ROUTING_SANDBOX: "1" }, ["read", "ketch_search"], ["--no-builtin-tools"]],
 	];

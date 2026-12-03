@@ -1,6 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
 import { createWorkspaceApproval, WorkspaceApprovalStore } from "./workspace-approval.mjs";
-import { readReviewedSerena, validateReviewedEntry } from "./serena-profile.mjs";
 import { createFilesystemConfigurationService } from "../../../sandbox/filesystem-configuration.mjs";
 
 // Filesystem-backed authority stays here, including synchronous legacy validators.
@@ -28,11 +27,6 @@ parentPort.on("message", async message => {
     } else if (method === "load") {
       const data = args[0];
       value = approval.load({ ...data, isProjectTrusted: () => data.projectTrusted });
-    } else if (method === "inspection") {
-      const [server, cwd, projectTrusted] = args;
-      approval.validate(server);
-      const entry = readReviewedSerena({ cwd, projectTrusted });
-      value = { entry, launch: validateReviewedEntry(entry, cwd) };
     } else if (configuration) value = await configuration[method](...args);
     else value = await approval[method](...args);
     parentPort.postMessage({ id, value });

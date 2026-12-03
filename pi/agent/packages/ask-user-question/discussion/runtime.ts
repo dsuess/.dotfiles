@@ -6,7 +6,6 @@ import type { TUI } from "@earendil-works/pi-tui";
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   childToolCliArgs,
-  isInheritedPlanningMode,
   splitChildCapabilities,
 } from "../../../extensions/srt-tool-routing/child-capabilities.js";
 import type {
@@ -33,10 +32,8 @@ export const DISCUSSION_RESOLUTION_ENTRY = "rpiv:ask-user-question:discussion-re
 export const CHILD_TOOL_EXCLUSIONS = new Set([
   "ask_user_question",
   "subagent",
-  "show_plan",
-  "plan_progress",
-  "complete_plan",
-  "complete_stage",
+  "show_spec",
+  "run_workflow",
 ]);
 
 export interface DiscussionThreadMetadata {
@@ -61,7 +58,6 @@ export interface DiscussionForkRequest {
   model: { provider: string; id: string };
   thinkingLevel: string;
   activeTools: readonly string[];
-  planningGuardActive?: boolean;
   projectTrusted: boolean;
   tui: Pick<TUI, "start" | "stop" | "renderNow">;
   thread?: DiscussionThread;
@@ -335,7 +331,6 @@ function childEnvironment(
   systemPath: string,
   builtinTools: readonly string[],
   hostTools: readonly string[],
-  planningMode: boolean,
 ): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -357,8 +352,6 @@ function childEnvironment(
   env[DISCUSSION_SYSTEM_PROMPT_PATH] = systemPath;
   env.PI_SRT_ROUTING_BUILTIN_TOOLS = builtinTools.join(",");
   env.PI_SRT_ROUTING_HOST_TOOLS = hostTools.join(",");
-  if (planningMode) env.PI_SUBAGENT_PLANNING = "1";
-  else delete env.PI_SUBAGENT_PLANNING;
   return env;
 }
 
@@ -401,7 +394,6 @@ export async function runDiscussionFork(
   try {
     files = await makeSecurePromptFile(request.cwd, request.systemPrompt);
     const capabilities = splitChildCapabilities(request.activeTools, { excluded: CHILD_TOOL_EXCLUSIONS });
-    const planningMode = isInheritedPlanningMode(request.planningGuardActive, request.systemPrompt);
     const args = [
       "--session",
       thread.sessionFile,
@@ -411,7 +403,7 @@ export async function runDiscussionFork(
       request.thinkingLevel,
       request.projectTrusted ? "--approve" : "--no-approve",
     ];
-    const env = childEnvironment(files.systemPath, capabilities.builtins, capabilities.hostAdapters, planningMode);
+    const env = childEnvironment(files.systemPath, capabilities.builtins, capabilities.hostAdapters);
     args.push(...childToolCliArgs(capabilities, env));
 
     const getInvocation = dependencies.getInvocation ?? getPiInvocation;

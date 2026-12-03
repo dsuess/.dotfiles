@@ -64,11 +64,11 @@ Virtual or unavailable models skip this request. Missing credentials, provider e
 
 A required archive-write failure cancels compaction with a diagnostic. It does not fall back to Pi's prose summarizer. Pending plan approval still cancels automatic compaction.
 
-## Planning and execution
+## Workflow context
 
-Planning admits `session_history` as read-only inspection. SRT admits it as an optional host adapter without filesystem grants. Ordinary routed tools cannot read or write the private store.
+`session_history` provides read-only inspection. SRT admits it as an optional host adapter without filesystem grants. Ordinary routed tools cannot read or write the private store.
 
-Approved execution reconstructs only a handoff with structured compaction metadata on the current branch. The approved execution contract stays first. Generic mixed planning summaries remain excluded.
+Workflow children receive explicit spec/context packets, not parent conversation archives. Parent archive retrieval remains authorized by structured compaction references on the current branch.
 
 ## Enable, disable, and reload
 

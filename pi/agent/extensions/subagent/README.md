@@ -28,12 +28,12 @@ The public input contains only required `prompt`, optional `model`, and optional
 
 Each invocation starts an ephemeral `pi --mode json --print --no-session` run. It does not copy parent conversation messages, create a resumable route, or persist a child session. The child inherits the parent’s:
 
-- effective system instructions and planning restrictions;
+- effective system instructions;
 - working directory and current process sandbox/environment;
 - model and thinking level, unless explicitly overridden; and
 - admitted active tools: the seven core tools and known host adapters, grouped by category.
 
-Children exclude `subagent`, parent-session workflow tools, unknown custom tools, and MCP server tools. The caller cannot broaden this selection. Extension discovery remains enabled for admitted host adapters.
+Children exclude `subagent`, parent-session workflow tools, unknown custom tools, and MCP server tools. Ordinary public subagents are inspection scouts; autonomous implementation is dispatched by the spec scheduler with explicit file ownership. The caller cannot broaden this selection. Extension discovery remains enabled for admitted host adapters.
 
 When SRT routing is active, children disable native built-ins and use private allowlists after the routing readiness handshake. This stays fail-closed even when the parent selects `/sandbox off`; children do not inherit off authority. Without active routing, children use an explicit `--tools` allowlist, or `--no-tools` when empty, and disable built-in MCP with `--no-mcp`. Unavailable tools do not cause Pi to enable defaults.
 

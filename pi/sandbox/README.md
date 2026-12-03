@@ -107,7 +107,7 @@ The deployed `-builtin:mcp` exclusion leaves `/mcp` with one owner: the routing 
 No host stdio fallback is available through this replacement. Local HTTP has separate host endpoint authority. Shell-level MCP commands retain upstream behavior.
 Session launches with `--yolo` explicitly select upstream MCP despite the global exclusion, unless the caller disables extensions.
 
-Enabled, valid definitions in the user `mcp.json` are automatically eligible, without a project-trust or approval dialog, including print, JSON, RPC, and untrusted-project sessions. The path comes from Pi's public `getAgentDir()` (normally `~/.pi/agent`), honoring agent-directory overrides. This user-configured authority is not host stdio permission or a planning exception. Extension registrations remain excluded.
+Enabled, valid definitions in the user `mcp.json` are automatically eligible, without a project-trust or approval dialog, including print, JSON, RPC, and untrusted-project sessions. The path comes from Pi's public `getAgentDir()` (normally `~/.pi/agent`), honoring agent-directory overrides. This user-configured authority is not host stdio permission. Extension registrations remain excluded.
 
 Current-session project trust permits the host to read the current folder's `.pi/mcp.json`; untrusted project files are not opened.
 A trusted project launch entry replaces a same-name user definition. An entry containing only `enabled`, `exposure`, or `toolExposure` overlays the user definition. Enabled replacements and overlays are project-controlled and require workspace approval. Disabled overrides suppress user servers; invalid or unapproved overrides never fall back to user authority. Names that normalize identically within a file are rejected.
@@ -169,38 +169,13 @@ Transport loss never replays a tool request. Failed cleanup blocks further execu
 `/sandbox off` does not move routed MCP onto the host. Routed MCP still requires a healthy controller.
 `mcp_list` remains metadata-only and grants no connection or tool authority.
 
-### Reviewed Serena planning exception
+### MCP and autonomous workflows
 
-All general MCP tools remain blocked during planning, regardless of names or server hints.
-Only the original verified Serena profile can supply planning inspection authority.
-A server named `serena` cannot obtain this exception by offering matching tool names.
-The existing Visonic workspace also requires explicit routed approval on its first launch after migration.
-No committed workspace path seeds the approval store.
-
-The classifier in `agent/extensions/srt-tool-routing/serena-profile.mjs` checks the canonical `/Users/dsuess/src/visonic/dev` worktree and its original launch identity.
-It also checks SHA-256 fingerprints and canonical identities for these files:
-
-- `.pi/mcp.json`
-- `.dev/run-serena-mcp.sh`
-- `.dev/install-serena.sh`
-- `.pi/serena-context.yml`
-
-Planning permits only verified offerings of `search_for_pattern`, `get_symbols_overview`, `find_symbol`, and `find_referencing_symbols`.
-The planning guard blocks structural edits and all other MCP offerings.
-Planning exit can restore approved tools that arrived late, but never retired, withdrawn, or unrelated definitions.
-
-### Inspection profile maintenance
-
-1. If a reviewed input changes, examine its launch behavior and filesystem requirements.
-2. Update the profile identity and fingerprints only after review.
-3. Run the profile, transport, routing, and planning tests.
-4. Deploy through `./install.sh config`.
-5. If routed approval is absent, approve the workspace in an interactive Pi session.
-6. Run `node pi/sandbox/verify-serena.mjs` from an ordinary host terminal.
-
-The acceptance script uses bounded normal Pi launches with prompts that begin `test serena`. It checks real symbol results and independent fixture bytes. It removes only its own fixtures and compares Visonic status and tracked diffs after cleanup. The native adversarial MCP test separately checks OS-level read/write denial for the server and its subprocesses.
-
-A zero Pi exit status does not prove tool success. Inspect tool events and result content. Serena can report error text with `isError: false`. The acceptance script requires real symbols rather than a success flag alone. Failed language-server startup can leave partial generated resources. Host installation changes, permission changes, and broader grants are not valid workarounds.
+MCP admission depends on configured user authority or explicit project approval, not
+planning modes. No server-name-based inspection exception remains. Workflow children
+receive their explicit core/host tool allowlist and no general MCP offerings. The
+Serena profile fixture remains available for the standalone host verification script;
+it does not grant runtime tool authority.
 
 ## Approved local HTTP MCP
 
@@ -233,7 +208,7 @@ Approval changes, revocation, policy retirement, controller loss, reload, replac
 The transport checks authority before dispatch and message receipt. A 50 ms check also retires idle streams.
 Requests and streams have a finite deadline: the smaller of the configured timeout and 60 seconds.
 JSON bodies and SSE events have a 1 MiB limit. Cleanup has a 1.1-second bound and reaches only the original approved endpoint.
-Tool POSTs are never replayed. General HTTP tools remain blocked during planning, including servers named Serena.
+Tool POSTs are never replayed.
 
 Local fixture tests do not call production Fibery or Slack. Endpoint reachability alone does not prove MCP initialization or tool execution.
 The historical hang remains unresolved; stalled requests and unresolved readiness have separate reproducible regression tests.
@@ -399,7 +374,7 @@ Only this client bypasses SRT. Other clients remain sandboxed, and child agents 
 | Process restart | Start sandbox on, except an explicit `pi --yolo` launch. |
 | `/sandbox on` | Enable sandboxing only after readiness checks succeed. |
 
-If re-enabling fails, Pi blocks core execution rather than continuing silently on the host. The planning mutation guard remains independent of sandbox mode. Off mode does not authorize mutations that the guard blocks.
+If re-enabling fails, Pi blocks core execution rather than continuing silently on the host. The spec scheduler does not change sandbox authority.
 
 CAUTION: Re-enabling sandboxing affects future operations only. It cannot undo host changes or stop background processes that escaped the sandbox.
 

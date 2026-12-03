@@ -4,16 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import {
 	childToolCliArgs,
-	isInheritedPlanningMode as detectInheritedPlanningMode,
 	splitChildCapabilities,
 } from "../srt-tool-routing/child-capabilities.js";
 
 const EXCLUDED_CHILD_TOOLS = new Set([
 	"subagent",
-	"show_plan",
-	"plan_progress",
-	"complete_plan",
-	"complete_stage",
+	"show_spec",
+	"run_workflow",
 ]);
 
 const EVENT_TYPES = new Set([
@@ -154,10 +151,6 @@ export function filterChildTools(activeTools = []) {
 	return [...capabilities.builtins, ...capabilities.hostAdapters];
 }
 
-export function isInheritedPlanningMode(guardActive = false, systemPrompt = "") {
-	return detectInheritedPlanningMode(guardActive, systemPrompt);
-}
-
 export function createJsonlParser({ onEvent, onMalformed } = {}) {
 	let buffer = "";
 
@@ -211,7 +204,7 @@ function buildChildSystemPrompt(systemPrompt) {
 	return inherited ? `${inherited}\n\n${guardrails}\n` : `${guardrails}\n`;
 }
 
-function createChildEnvironment(baseEnv, planningMode, builtinTools, hostTools) {
+function createChildEnvironment(baseEnv, builtinTools, hostTools, policyPath) {
 	const env = { ...baseEnv };
 	for (const name of [
 		"PI_SESSION_ID",
@@ -219,7 +212,8 @@ function createChildEnvironment(baseEnv, planningMode, builtinTools, hostTools) 
 		"PI_PROVIDER",
 		"PI_MODEL",
 		"PI_REASONING_LEVEL",
-		"PI_SUBAGENT_PLANNING",
+		"PI_WORKFLOW_CHILD_POLICY",
+		"PI_LAUNCHER_CHAIN",
 		"PI_SRT_ROUTING_STARTUP_DESCRIPTOR",
 		"PI_SRT_ROUTING_BUILTIN_TOOLS",
 		"PI_SRT_ROUTING_HOST_TOOLS",
@@ -230,7 +224,7 @@ function createChildEnvironment(baseEnv, planningMode, builtinTools, hostTools) 
 	env.PI_SUBAGENT_CHILD = "1";
 	env.PI_SRT_ROUTING_BUILTIN_TOOLS = builtinTools.join(",");
 	env.PI_SRT_ROUTING_HOST_TOOLS = hostTools.join(",");
-	if (planningMode) env.PI_SUBAGENT_PLANNING = "1";
+	if (policyPath) env.PI_WORKFLOW_CHILD_POLICY = policyPath;
 	return env;
 }
 
@@ -314,7 +308,8 @@ export async function runSubagent(options, dependencies = {}) {
 		systemPrompt = "",
 		activeTools = [],
 		cwd,
-		planningMode = false,
+		childPolicy,
+		onEvent,
 		signal,
 		onActivity,
 	} = options ?? {};
@@ -352,6 +347,12 @@ export async function runSubagent(options, dependencies = {}) {
 			"--no-prompt-templates",
 			"--system-prompt", promptPath,
 		];
+		let policyPath;
+		if (childPolicy) {
+			policyPath = path.join(promptDirectory, "policy.json");
+			await writeFile(policyPath, JSON.stringify(childPolicy), { mode: 0o600 });
+			args.push("-e", new URL("../spec-workflow/child.ts", import.meta.url).pathname);
+		}
 		if (thinkingLevel) args.push("--thinking", thinkingLevel);
 		args.push(...childToolCliArgs(capabilities, baseEnv));
 
@@ -377,6 +378,7 @@ export async function runSubagent(options, dependencies = {}) {
 		const parser = createJsonlParser({
 			onMalformed: () => { malformedLines++; },
 			onEvent: (event) => {
+				onEvent?.(event);
 				recordActivity(classifyActivity(event));
 				if (event.type !== "message_end" || event.message?.role !== "assistant") return;
 				lastAssistant = event.message;
@@ -411,10 +413,10 @@ export async function runSubagent(options, dependencies = {}) {
 			};
 			const terminate = () => {
 				if (!child || settled) return;
-				try { child.kill("SIGTERM"); } catch { /* process already gone */ }
+				try { if (spawnImpl === spawn && child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGTERM"); else child.kill("SIGTERM"); } catch { /* process already gone */ }
 				killTimer = setTimeout(() => {
 					if (settled) return;
-					try { child.kill("SIGKILL"); } catch { /* process already gone */ }
+					try { if (spawnImpl === spawn && child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch { /* process already gone */ }
 				}, Math.max(0, killGraceMs));
 			};
 			function abortChild() {
@@ -426,8 +428,9 @@ export async function runSubagent(options, dependencies = {}) {
 			try {
 				child = spawnImpl(piCommand, args, {
 					cwd,
-					env: createChildEnvironment(baseEnv, planningMode, capabilities.builtins, capabilities.hostAdapters),
+					env: createChildEnvironment(baseEnv, capabilities.builtins, capabilities.hostAdapters, policyPath),
 					shell: false,
+					detached: process.platform !== "win32",
 					stdio: ["pipe", "pipe", "pipe"],
 				});
 			} catch (error) {

@@ -43,7 +43,7 @@ function parentWithQuestionnaireTool() {
 
 describe("discussion fork runtime", () => {
   it("preserves trusted tool order while excluding recursion, workflow, duplicates, and unknown tools", () => {
-    expect(filterChildTools(["write", "read", "ask_user_question", "edit", "plan_progress", "bash", "read", "unknown_tool"])).toEqual([
+    expect(filterChildTools(["write", "read", "ask_user_question", "edit", "run_workflow", "bash", "read", "unknown_tool"])).toEqual([
       "write",
       "read",
       "edit",
@@ -51,8 +51,8 @@ describe("discussion fork runtime", () => {
     ]);
     expect(CHILD_TOOL_EXCLUSIONS).toContain("ask_user_question");
     expect(CHILD_TOOL_EXCLUSIONS).toContain("subagent");
-    expect(CHILD_TOOL_EXCLUSIONS).toContain("show_plan");
-    expect(CHILD_TOOL_EXCLUSIONS).toContain("complete_plan");
+    expect(CHILD_TOOL_EXCLUSIONS).toContain("show_spec");
+    expect(CHILD_TOOL_EXCLUSIONS).toContain("run_workflow");
   });
 
   it("creates a persisted child fork before the parent assistant tool-call and records provenance", () => {
@@ -114,8 +114,7 @@ describe("discussion fork runtime", () => {
         cwd: process.cwd(),
         model: { provider: "provider", id: "model" },
         thinkingLevel: "high",
-        activeTools: ["read", "edit", "ask_user_question", "subagent", "show_plan"],
-        planningGuardActive: true,
+        activeTools: ["read", "edit", "ask_user_question", "subagent", "show_spec"],
         projectTrusted: true,
         tui,
         thread,
@@ -137,7 +136,6 @@ describe("discussion fork runtime", () => {
           expect((options?.env as Record<string, string>)["PI_SRT_ROUTING_IMAGE_GENERATION"]).toBe("d".repeat(64));
           expect((options?.env as Record<string, string>)["PI_SRT_ROUTING_STARTUP_DESCRIPTOR"]).toBeUndefined();
           expect((process.env as Record<string, string>)["PI_SRT_ROUTING_STARTUP_DESCRIPTOR"]).toBe("private-root-startup");
-          expect((options?.env as Record<string, string>)["PI_SUBAGENT_PLANNING"]).toBe("1");
           expect((options?.env as Record<string, string>)["HERDR_ENV"]).toBeUndefined();
           expect((options?.env as Record<string, string>)["HERDR_SOCKET_PATH"]).toBeUndefined();
           expect((options?.env as Record<string, string>)["HERDR_PANE_ID"]).toBeUndefined();
@@ -196,15 +194,13 @@ describe("discussion fork runtime", () => {
       cwd: process.cwd(),
       model: { provider: "provider", id: "model" },
       thinkingLevel: "off",
-      activeTools: ["show_plan"],
-      planningGuardActive: false,
+      activeTools: ["show_spec"],
       projectTrusted: true,
       tui: { stop: vi.fn(), start: vi.fn(), renderNow: vi.fn() },
       thread,
       lastConsumedResolutionId: "already-consumed",
     }, {
       spawnProcess: vi.fn((_command, _args, options) => {
-        expect((options?.env as Record<string, string>)["PI_SUBAGENT_PLANNING"]).toBeUndefined();
         queueMicrotask(() => child.close(0));
         return child;
       }),

@@ -72,6 +72,6 @@ The skill infers which structure applies:
 
 - If `CONTEXT-MAP.md` exists, read it to find contexts
 - If only a root `CONTEXT.md` exists, single context
-- If neither exists, create a root `CONTEXT.md` lazily when the first term is resolved
+- If neither exists, propose a root `CONTEXT.md` in the spec and create it lazily during approved implementation
 
 When multiple contexts exist, infer which one the current topic relates to. If unclear, ask.

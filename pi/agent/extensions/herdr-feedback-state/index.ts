@@ -4,9 +4,9 @@ import {
 	type AskUserBlockedEventPayload,
 } from "../../packages/ask-user-question/events.ts";
 import {
-	PLAN_MODE_WORKFLOW_STATE_EVENT,
-	type PlanModeWorkflowStateEvent,
-} from "../plan-mode/events.ts";
+	WORKFLOW_STATE_EVENT,
+
+} from "../spec-workflow/events.ts";
 
 /**
  * Human-feedback state has one semantic boundary:
@@ -134,14 +134,14 @@ export default function feedbackStateExtension(pi: ExtensionAPI): void {
 	}
 
 	function updateWorkflow(data: unknown): void {
-		const payload = data as PlanModeWorkflowStateEvent | undefined;
+		const payload = data as { feedbackPending?: boolean } | undefined;
 		workflowActive = payload?.feedbackPending === true;
-		setSource("plan-workflow", workflowActive);
+		setSource("spec-workflow", workflowActive);
 	}
 
 	function subscribe(): void {
 		unsubscribeQuestionnaire ??= pi.events.on(ASK_USER_BLOCKED_EVENT, updateQuestionnaire);
-		unsubscribeWorkflow ??= pi.events.on(PLAN_MODE_WORKFLOW_STATE_EVENT, updateWorkflow);
+		unsubscribeWorkflow ??= pi.events.on(WORKFLOW_STATE_EVENT, updateWorkflow);
 	}
 
 	function releasePublishedEdge(): void {
@@ -159,7 +159,7 @@ export default function feedbackStateExtension(pi: ExtensionAPI): void {
 		rootSession = false;
 		edgeActive = false;
 		sources.clear();
-		if (workflowActive && !disposeSubscriptions) sources.set("plan-workflow", WAITING_LABEL);
+		if (workflowActive && !disposeSubscriptions) sources.set("spec-workflow", WAITING_LABEL);
 		if (disposeSubscriptions) {
 			unsubscribeQuestionnaire?.();
 			unsubscribeQuestionnaire = undefined;
@@ -169,7 +169,7 @@ export default function feedbackStateExtension(pi: ExtensionAPI): void {
 		}
 	}
 
-	// Subscribe at factory time so the durable plan producer can publish its
+	// Subscribe at factory time so the durable spec producer can publish its
 	// restored snapshot from its own session_start handler in any load order.
 	subscribe();
 

@@ -1,45 +1,51 @@
 # Pi Workflow
 
-This file adapts the project workflow from `claude/CLAUDE.md` for Pi.
-Follow the intent of those rules, using Pi-native mechanisms where Claude-only
-concepts do not exist.
-
 ## Workflow Orchestration
 
-### 1. Think and Plan Deliberately
+### Role boundaries
 
-- For every non-trivial task, investigate the repository context and plan
-  deliberately before editing.
-- From any conversation state, normally present a complete candidate with the
-  model-only `show_plan` tool before implementation. This action is optional,
-  not a prerequisite for every task. Never call it only because a turn is
-  ending. Continue useful exploration until the candidate is ready.
-- `/plan`, `/plan off`, Shift+Tab, and the palette are user controls for the
-  mutation guard. Do not invoke or synthesize these slash commands. A successful
-  `show_plan` call activates the guard and opens the candidate actions.
-- Treat the mutation guard and durable planning workflow as independent state.
-  Guard changes do not discard a candidate, approval, or execution record.
-- If you use `show_plan`, treat its saved `.pi/plans/` document and persistent
-  ledger as the sole plan record. Never create a plan file with `write`, `edit`,
-  or Bash. Do not create `./plans/` or choose a plan-file path yourself.
-- If `show_plan` is unavailable, keep a concise, checkable plan in the
-  conversation and state that the integrated workflow is unavailable.
-- Treat a task as non-trivial when it has three or more steps, touches multiple
-  files, changes architecture, or has meaningful verification risk.
-- For large or ambiguous work, spell out the expected behavior and state
-  material assumptions explicitly. If multiple interpretations would produce
-  meaningfully different results, present them instead of choosing silently.
-- Resolve uncertainty from repository context when possible. If unresolved
-  ambiguity would change behavior or scope, name it and ask before implementing.
-- Surface tradeoffs and point out a simpler approach when one exists. Push back
-  when the requested approach adds unnecessary complexity or risk.
-- Translate the request into verifiable success criteria and include
-  verification in the plan. For a multi-step task, make each plan step end in a
-  concrete check.
-- Mark plan or ledger progress as work completes, and provide concise updates
-  after meaningful stages or large operations.
-- If evidence contradicts the plan, stop implementation briefly, revise the
-  plan, and continue from the updated understanding.
+- Coordinator-only workflow rules below apply to the parent conversation. Delegated
+  children follow their assigned role and return the requested report; they never
+  seek user approval, invoke parent workflow tools, or commit changes.
+- The coordinator investigates, agrees the spec, and invokes the scheduler. The
+  planner decomposes approved scope without editing. Workers implement only their
+  owned tasks. The verifier independently checks outcomes without editing.
+- Ordinary `subagent` calls are inspection scouts. Implementation and independent
+  verification must use scheduler-owned children, not parent-context simulation.
+
+### 1. Agree Outcomes, Then Execute Autonomously
+
+- There are no planning or implementation modes. Investigate development requests,
+  then iterate with the user on a specification before changing code. Direct
+  questions and read-only research do not need a development run.
+- Grill the specification: observable success, concrete examples and counterexamples,
+  edge cases, non-goals, compatibility, constraints, and executable testing strategy.
+  Resolve repository facts yourself. Batch only unresolved user-owned decisions.
+  Use `grill-with-docs` for substantial spec interviews and `spec-review` to resolve
+  spec comments. Stop grilling once remaining choices are implementation details.
+- Present the complete specification with `show_spec`. Explicit user agreement
+  authorizes the exact revision; the user may review it with full-document or
+  revision-diff review. Never ask the user to review an implementation plan or code
+  as a routine checkpoint.
+- After agreement, use `run_workflow`. Its durable scheduler runs a high-level
+  planner, dependency-ready implementation workers, and a fresh-context verifier.
+  Keep plans internal and revisable; changing agreed behavior requires a new spec.
+- Use configured role models, overridden by the user's prompt. Do not guess missing
+  model IDs or silently fall back. The verifier must differ from implementation and
+  escalation models. Collect unavailable/missing role assignments together.
+- Workers share a checkout with exclusive file ownership. Serialize overlapping
+  files and mutable test resources. Only the coordinator stages and commits.
+- Verify the specification, not conformity to the implementation plan. Require
+  captured evidence for acceptance criteria and a separate minimality assessment.
+  Never weaken checks or inflate scope to obtain approval.
+- Repair automatically for two ordinary rounds, then one stronger-model round.
+  Stop on non-convergence or user-owned ambiguity, grouping blockers. No time,
+  token, cost or fixed concurrency budgets are imposed.
+- Local verified commits are allowed; preserve unrelated staged/unstaged work.
+  Pushes, deployment and destructive operations need separate authorization.
+- Pause on exit/session switch and reconcile partial work before resuming. Never
+  blindly replay a mutation or commit. Report achieved outcomes, evidence and
+  remaining risks at a high level.
 
 ### 2. Context-First Delegation and Subagents
 
@@ -55,13 +61,14 @@ concepts do not exist.
   the primary goal; cost and latency savings are secondary.
 - Use scouts for broad codebase discovery, web or documentation research, large
   log or test-output inspection, inventories, and alternative analysis. Use
-  workers for bounded implementation or verification with clear ownership and
-  acceptance criteria.
-- Do not delegate work that depends heavily on implicit conversation history,
-  requires rapid user back-and-forth, shares mutable state with another worker,
-  or is tightly coupled to adjacent edits. Keep such work with the coordinator
-  rather than forcing a lossy handoff.
-- Parallelize only independent workstreams. Give implementation workers disjoint
+  scheduler-owned workers for bounded implementation or verification with clear
+  ownership and acceptance criteria. The scheduler supplies `spec-plan`, `tdd`, or
+  `spec-verify` guidance explicitly; children do not rely on automatic skill discovery.
+- Before delegation, make required context explicit and resolve user-owned
+  decisions. Do not split tightly coupled edits or shared mutable state across
+  concurrent workers. Keep coupled implementation in one scheduler-owned worker;
+  the coordinator supplies context and resolves decisions rather than implementing it.
+- Parallelize independent workstreams. Give implementation workers disjoint
   ownership so siblings cannot overwrite or contradict one another.
 - Give each child one complete, self-contained prompt containing the objective,
   only the relevant context and accepted decisions, explicit scope and
@@ -77,30 +84,23 @@ concepts do not exist.
 
 #### Subagent Model Routing
 
-- Planning and implementation model selection is managed by the planning-mode
-  extension. Choose models here only when spawning subagents.
-- **Light subagents:** Use GPT-6 Luna or the current Haiku model for simple,
-  well-defined research tasks.
-- **Medium subagents:** Use GPT-6 Sol or the current Sonnet model for standard
-  implementation tasks and difficult research.
 - Pass a concrete provider-qualified `model` and `thinkingLevel: "high"` to
   every subagent. Resolve model-family names to a current catalog ID.
-- Prefer the matching route for the active provider. If unavailable, use an
-  equivalent model in the same tier and disclose any material fallback.
-- If subagents are unavailable, simulate the same discipline by separating
-  investigations clearly and keeping each line of inquiry narrow.
-
-### Plan-mode model defaults
-
-Planning and implementation defaults are independent. `/model` and Ctrl+P persist only the active mode's default; workflow-driven model switches must never rewrite either default. The sandbox must allow the `~/.dotfiles/pi/agent` Stow source so atomic runtime settings saves can replace a resolved target.
+- Use the agreed role assignments; never silently substitute unavailable models.
+  Collect missing assignments together before execution.
+- If scouts are unavailable, the coordinator may investigate directly. If a
+  required workflow role is unavailable, stop that execution with a blocker; never
+  simulate independent verification in the implementer's context.
 
 ### 3. Learn From Corrections
 
-- After a user correction, record the reusable lesson in the AGENTS.md if
-  that file exists or when creating it is appropriate for the repository.
+- After each completed session (i.e. when the goal is acchieved), do a retro over the
+  whole episode. Record what required user steering and corrections.
 - Write lessons as concrete prevention rules, not generic reminders.
-- Inspect project launchers and configured extensions before concluding that a
-  requested capability is unavailable.
+- Write them in the right place -- global and workflow in the global AGENTS.md; project
+  or module specific in the projects or modules AGENTS.md.
+- even consider introducing new skills for large, situational behaviour.
+- Propose lessons to the user before making any changes.
 
 ### 4. Verify Before Done
 
@@ -109,8 +109,8 @@ Planning and implementation defaults are independent. `/model` and Ctrl+P persis
 - For behavior changes, reproduce the current behavior first when practical:
   write a failing test for a bug or invalid input, then make it pass.
 - For refactors, run the relevant checks before and after the change.
-- Loop until the success criteria pass; never mark a task complete without
-  evidence that it works.
+- Use the bounded repair/escalation policy; never mark a task complete without
+  evidence that it works. Exhausted repairs or unavailable checks remain blockers.
 - If verification cannot run because of sandbox restrictions, missing tools,
   credentials, or time, say exactly what remains unverified and why.
 - Before the final response, review the diff or changed files and ask whether
@@ -135,15 +135,17 @@ Planning and implementation defaults are independent. `/model` and Ctrl+P persis
 
 ### 6. Fix Bugs Autonomously
 
-- For bug reports, reproduce or inspect the failure, identify the root cause,
-  and fix it without requiring the user to provide step-by-step direction.
+- For bug reports, investigate and reproduce autonomously, agree the intended
+  behavior in the spec, then let workers fix it without asking the user for
+  step-by-step debugging instructions.
 - Use logs, errors, failing tests, and code evidence to drive the fix, following
   the verification requirements above.
 
 ### 7. Try Before Asking
 
-- When a command is rejected or prompted, or you are unsure it will work, retry
-  a corrected safe form instead of ending the turn to ask.
+- Retry corrected safe reads before asking. For uncertain writes, commits or
+  external effects, inspect their actual outcome before retrying; never replay
+  mutations blindly.
 - Fix the obvious cause first: use absolute paths instead of `cd ... &&` and
   split compound commands.
 - Work within the OS sandbox established by `bin/pi`. Attempt a safe read-only

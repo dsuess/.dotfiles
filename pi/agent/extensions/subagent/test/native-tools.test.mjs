@@ -24,7 +24,7 @@ import { createReadTool } from ${JSON.stringify(path.join(piPackageRoot, "dist/i
 export default function(pi) {
   pi.registerTool({ name: 'ketch_search', label: 'fixture', description: 'fixture', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) });
   pi.registerTool({ name: 'subagent', label: 'fixture', description: 'fixture', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) });
-  pi.registerTool({ name: 'show_plan', label: 'fixture', description: 'fixture', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) });
+  pi.registerTool({ name: 'show_spec', label: 'fixture', description: 'fixture', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) });
   pi.on('session_start', async () => {
     const active = pi.getActiveTools();
     const read = active.includes('read') ? await createReadTool(process.cwd()).execute('fixture-read', { path: 'fixture.txt' }) : null;
@@ -32,12 +32,12 @@ export default function(pi) {
   });
 }`);
 		const cases = [
-			{ tools: ["read", "grep", "find", "ls", "ketch_search", "subagent", "show_plan", "mcp__fixture__tool"], expected: ["read", "grep", "find", "ls", "ketch_search"] },
+			{ tools: ["read", "grep", "find", "ls", "ketch_search", "subagent", "show_spec", "mcp__fixture__tool"], expected: ["read", "grep", "find", "ls", "ketch_search"] },
 			{ tools: ["ketch_search"], expected: ["ketch_search"] },
 			{ tools: [], expected: [] },
 		];
 		for (const { tools, expected } of cases) {
-			const capabilities = splitChildCapabilities(tools, { excluded: ["subagent", "show_plan"] });
+			const capabilities = splitChildCapabilities(tools, { excluded: ["subagent", "show_spec"] });
 			const args = childToolCliArgs(capabilities, {});
 			const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir };
 			delete env.PI_SRT_ROUTING;

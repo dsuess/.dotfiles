@@ -7,7 +7,6 @@ import { getAgentDir, createMcpExtension, type ExtensionAPI, type ExtensionConte
 import { createAsyncWorkspaceApproval, createAsyncFilesystemConfiguration } from "./async-authority.mjs";
 import { preparation } from "./preparation.mjs";
 import { installReviewedMcp } from "./routed-mcp.mjs";
-import { SERENA_INSPECTION_TOOLS } from "./serena-profile.mjs";
 
 import { beginControllerStartupAsync, acquireControllerLease, ControllerClient, stopStartedController } from "../../../sandbox/client.mjs";
 import { createClientPolicyService, takeReloadPolicy, retainReloadPolicy } from "./policy-service.mjs";
@@ -62,8 +61,6 @@ export interface RoutingPolicyService {
 
 export const SANDBOX_VERIFY_TOOLS_EVENT = "srt-tool-routing:verify-tools";
 export const SANDBOX_BEFORE_USER_BASH_EVENT = "srt-tool-routing:before-user-bash";
-export const SANDBOX_PLANNING_TOOLS_EVENT = "srt-tool-routing:planning-tools";
-export const PLANNING_GUARD_QUERY_EVENT = "plan-mode:query-mutation-guard";
 
 interface SandboxEnvironment {
   PI_SRT_ROUTING?: string;
@@ -252,12 +249,6 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     let policyService: ReturnType<typeof createClientPolicyService> | null = null;
     let retainedPolicy: any = undefined;
     let routedMcp: ReturnType<typeof installReviewedMcp> | null = null;
-    const inspectionNames = new Set(SERENA_INSPECTION_TOOLS.map((name: string) => `mcp__serena__${name}`));
-    const planningGuardActive = (): boolean => {
-      const query = { active: false };
-      pi.events.emit(PLANNING_GUARD_QUERY_EVENT, query);
-      return query.active;
-    };
     let provenance: ProvenanceCache = { canonicalPaths: new Map(), cacheOnly: true };
     let provenanceReady = false;
     const refreshProvenance = async () => {
@@ -385,10 +376,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       if (result.replacementErrors.length > 0) payload.error = result.replacementErrors.join("; ");
     });
 
-    pi.events.on(SANDBOX_PLANNING_TOOLS_EVENT, (payload: any) => {
-      const inventory = verifyInventory();
-      payload.names = [...inspectionNames].filter((name) => routedMcp?.isInspection(name) && inventory.allowedNames.has(name) && permittedNames.has(name));
-    });
+
 
     const startReadiness = (ctx: ExtensionContext): Promise<void> => {
       if (retired) return Promise.reject(new Error("SRT tool routing runtime retired"));
@@ -617,7 +605,6 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       createHttpTransport: dependencies.createHttpTransport ?? createInstalledHttpTransport,
       approval: dependencies.mcpApproval ?? createAsyncWorkspaceApproval({ agentDir: getAgentDir() }),
       prepareLoadout,
-      canDeclare: (_name: string, reviewedInspection: boolean) => !planningGuardActive() || reviewedInspection,
       onToolsChanged: () => {
         if (retired || declarationsTask) return;
         declarationsTask = setImmediate(() => {

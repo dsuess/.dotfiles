@@ -72,7 +72,6 @@ export function createAsyncWorkspaceApproval(options) {
       if (!signal?.aborted) cached = next;
     },
     validate: server => rpc.call("validate", [server]),
-    inspection: (server, cwd, projectTrusted) => rpc.call("inspection", [server, cwd, projectTrusted]),
     status: () => rpc.call("status"),
     revoke: () => rpc.call("revoke"),
     close: () => rpc.close(),

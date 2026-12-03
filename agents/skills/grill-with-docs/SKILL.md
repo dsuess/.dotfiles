@@ -1,15 +1,24 @@
 ---
 name: grill-with-docs
-description: Grilling session that challenges your plan against the existing domain model, sharpens terminology, and updates documentation (CONTEXT.md, ADRs) inline as decisions crystallise. Use when user wants to stress-test a plan against their project's language and documented decisions.
+description: Grilling session that challenges a specification against the existing domain model, sharpens terminology, and proposes glossary/ADR changes for implementation after agreement. Use when user wants to stress-test a plan against their project's language and documented decisions.
 ---
 
 <what-to-do>
 
-Interview me relentlessly about every aspect of this plan until we reach a shared understanding. Walk down each branch of the design tree, resolving dependencies between decisions one-by-one. For each question, provide your recommended answer.
+Investigate repository facts before asking questions. Challenge the desired outcome,
+not every implementation choice. For unresolved user-owned decisions, offer a
+recommendation and batch related questions after exhausting useful investigation.
+Use one-question-at-a-time interviews only when explicitly requested.
 
-Ask the questions one at a time, waiting for feedback on each question before continuing.
+Probe observable success, examples and counterexamples, failure/recovery behavior,
+edge cases, compatibility, constraints, non-goals, and testing strategy. Ask what
+could pass the obvious tests yet still disappoint the user. Separate confirmed
+requirements from assumptions and surface contradictions explicitly.
 
-If a question can be answered by exploring the codebase, explore the codebase instead.
+Stop grilling when the criteria are observable, material decisions are resolved,
+and remaining choices are implementation details the agent can own. Do not require
+user approval of an implementation plan. If delegated to challenge a spec, report
+gaps to the coordinator rather than interviewing the user yourself.
 
 </what-to-do>
 
@@ -49,7 +58,7 @@ If a `CONTEXT-MAP.md` exists at the root, the repo has multiple contexts. The ma
 │       └── docs/adr/
 ```
 
-Create files lazily — only when you have something to write. If no `CONTEXT.md` exists, create one when the first term is resolved. If no `docs/adr/` exists, create it when the first ADR is needed.
+Record proposed documentation changes in the specification. Create files lazily during approved implementation, not during the interview.
 
 ## During the session
 
@@ -69,9 +78,9 @@ When domain relationships are being discussed, stress-test them with specific sc
 
 When the user states how something works, check whether the code agrees. If you find a contradiction, surface it: "Your code cancels entire Orders, but you just said partial cancellation is possible — which is right?"
 
-### Update CONTEXT.md inline
+### Propose glossary updates
 
-When a term is resolved, update `CONTEXT.md` right there. Don't batch these up — capture them as they happen. Use the format in [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md).
+When a term is resolved, capture its definition in the specification and identify the appropriate glossary. Update `CONTEXT.md` during approved implementation using [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md).
 
 `CONTEXT.md` should be totally devoid of implementation details. Do not treat `CONTEXT.md` as a spec, a scratch pad, or a repository for implementation decisions. It is a glossary and nothing else.
 

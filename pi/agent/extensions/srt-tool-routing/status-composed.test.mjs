@@ -176,14 +176,12 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
     assert.ok(line.includes(`\x1b[38;2;${rgb}m ◌ sandbox: on — ${suffix}`));
     assert.doesNotMatch(line, /● sandbox: on|srt:ready/);
     assert.ok(repaintCount > before);
-    for (const mode of ["normal", "planning"]) {
-      pi.events.emit("plan-mode:workflow-state", { mode });
+    {
       for (let width = 0; width <= 200; width += 1) {
         for (const line of footer.render(width)) assert.ok(visibleWidth(line) <= width);
       }
       assert.equal((footer.render(200).join("\n").match(/sandbox: on/g) ?? []).length, 1);
     }
-    pi.events.emit("plan-mode:workflow-state", { mode: "normal" });
   }
   controller.health = "healthy";
   control.blockSandbox("");
@@ -197,10 +195,8 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
   assert.match(footer.render(200).join("\n"), /● sandbox: off — host access/);
   assert.match(footer.render(17).join("\n"), /sandbox: off/);
   assert.match(footer.render(3).join("\n"), /off/);
-  pi.events.emit("plan-mode:workflow-state", { mode: "planning" });
   assert.match(footer.render(17).join("\n"), /sandbox: off/);
-  for (const mode of ["normal", "planning"]) {
-    pi.events.emit("plan-mode:workflow-state", { mode });
+  {
     for (let width = 0; width <= 200; width += 1) {
       const lines = footer.render(width);
       for (const line of lines) assert.ok(visibleWidth(line) <= width);
@@ -208,7 +204,7 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
       assert.ok((lines.join("\n").match(/sandbox: off/g) ?? []).length <= 1);
     }
   }
-  assert.match(footer.render(200).join("\n"), /\[PLANNING\]/);
+  assert.doesNotMatch(footer.render(200).join("\n"), /\[PLANNING\]/);
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(lifecycle.at(-1).health, "healthy");
   assert.equal(lifecycle.at(-1).mode, "off", "healthy polling cannot clear off");
@@ -227,7 +223,7 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
   controller.health = "healthy";
   await commands.get("sandbox").handler("on", ctx);
   assert.match(footer.render(200).join("\n"), /● sandbox: on/);
-  assert.match(footer.render(200).join("\n"), /\[PLANNING\]/);
+  assert.doesNotMatch(footer.render(200).join("\n"), /\[PLANNING\]/);
   assert.equal(messages.at(-1).customType, "sandbox-mode");
   assert.match(messages.at(-1).content, /does not authorize/);
 

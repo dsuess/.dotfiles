@@ -1,0 +1,6 @@
+{
+  "name": "pi-spec-workflow",
+  "private": true,
+  "type": "module",
+  "scripts": { "check": "node --test test/*.test.mjs" }
+}

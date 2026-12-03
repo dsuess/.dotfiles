@@ -18,7 +18,7 @@ async function fixture(t, servers = { one: { command: "node" }, two: { command: 
   const writeUser = (value) => fs.writeFileSync(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: value }));
   if (userServers) writeUser(userServers);
   const approval = createWorkspaceApproval({ store, agentDir }); await approval.initialize(ctx);
-  let options, facade, planning = false, changes = 0;
+  let options, facade, changes = 0;
   const definitions = new Map(), launches = [], handlers = new Map(), commands = new Map();
   const pi = {
     active: ["read", "ketch_search"],
@@ -36,14 +36,13 @@ async function fixture(t, servers = { one: { command: "node" }, two: { command: 
   const integration = installReviewedMcp(pi, {
     factory: (given) => { options = given; return (givenPi) => { facade = givenPi; facade.registerCommand("mcp", { handler: async () => {} }); }; },
     approval, createHttpTransport, connect: async () => client,
-    canDeclare: (_name, reviewed) => !planning || reviewed,
     onToolsChanged: () => { changes++; },
   });
   await integration.ensureConnected(ctx);
   const loaded = options.loadConfig(ctx);
   const connect = async (name) => { const entry = loaded.servers.find((entry) => entry.name === name); const transport = options.createTransport(entry, ctx.cwd, entry.config.url ? { token() { throw new Error("OAuth must not run"); } } : undefined); await transport.start(); return transport; };
   t.after(() => integration.close());
-  return { pi, integration, definitions, launches, client, options, facade, planning: (value) => { planning = value; }, changes: () => changes, connect, loaded, ctx, store, write, writeUser, commands };
+  return { pi, integration, definitions, launches, client, options, facade, changes: () => changes, connect, loaded, ctx, store, write, writeUser, commands };
 }
 
 const offering = (name, execute = async () => ({ content: [], details: undefined })) => ({ name, exposure: "direct", parameters: {}, execute });
@@ -94,15 +93,12 @@ test("revocation and config changes retire before calls or reconnect and never r
   assert.throws(() => f.options.createTransport(f.loaded.servers[0], f.ctx.cwd), /provenance/);
 });
 
-test("Serena-name spoof stays blocked in planning; late tools return only outside guard", async (t) => {
+test("approved Serena offerings need no planning exception; withdrawals stay retired", async (t) => {
   const f = await fixture(t, { serena: { command: "node", toolExposure: { get_symbols_overview: "direct" } } });
-  await f.connect("serena"); f.planning(true);
+  await f.connect("serena");
   const name = "mcp__serena__get_symbols_overview";
   f.facade.registerTool(offering(name));
-  assert.equal(f.definitions.get(name).exposure, "hidden");
-  assert.equal(f.integration.isInspection(name), false);
-  await assert.rejects(f.definitions.get(name).execute(), /Planning mode/);
-  f.planning(false); f.integration.syncDeclarations(); assert.equal(f.definitions.get(name).exposure, "direct");
+  assert.equal(f.definitions.get(name).exposure, "direct");
   f.facade.registerTool({ ...offering(name), exposure: "hidden" }); f.integration.syncDeclarations();
   assert.equal(f.definitions.get(name).exposure, "hidden");
 });
@@ -142,9 +138,6 @@ test("HTTP uses approved endpoint, ignores upstream OAuth, and keeps mixed stdio
   const names = ["mcp__local__echo", "mcp__second__echo", "mcp__process__echo"];
   for (const name of names) f.facade.registerTool(offering(name, async () => "fixture-result"));
   assert.equal(await f.definitions.get(names[0]).execute(), "fixture-result");
-  f.planning(true); f.integration.syncDeclarations();
-  await assert.rejects(f.definitions.get(names[0]).execute(), /Planning/); assert.equal(f.definitions.get(names[0]).exposure, "hidden");
-  f.planning(false); f.integration.syncDeclarations();
   f.facade.registerTool({ ...offering("mcp__local__hidden"), exposure: "hidden" }); assert.equal(f.definitions.has("mcp__local__hidden"), false);
   f.write({ local: { url: "http://127.0.0.1:8789/mcp" }, second: { url: "http://[::1]:8788/mcp" }, process: { command: "node" } });
   await assert.rejects(f.definitions.get(names[0]).execute(), /configuration changed/);
@@ -172,16 +165,6 @@ test("user transports survive project revoke, but live config changes retire old
   assert.deepEqual(f.launches.at(-1).argv, ["other"]);
   await assert.rejects(old.execute(), /retired/);
   assert.ok(f.pi.active.includes("read"));
-});
-
-test("user Serena never gains the planning inspection exception", async (t) => {
-  const f = await fixture(t, {}, { userServers: { serena: { command: "node", toolExposure: { get_symbols_overview: "direct" } } } });
-  await f.connect("serena"); f.planning(true);
-  const name = "mcp__serena__get_symbols_overview";
-  f.facade.registerTool(offering(name));
-  assert.equal(f.integration.isInspection(name), false);
-  assert.equal(f.definitions.get(name).exposure, "hidden");
-  await assert.rejects(f.definitions.get(name).execute(), /Planning mode/);
 });
 
 test("queued user stdio sends revalidate configuration before dispatch", async (t) => {

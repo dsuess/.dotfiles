@@ -27,7 +27,6 @@ import {
 	type Model,
 	type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
-import { PLAN_MODE_DIRECT_TOGGLE_EVENT } from "./plan-mode/events.ts";
 import { createModelGesture } from "./command-palette/gesture.ts";
 import {
 	getCycledModel,
@@ -891,9 +890,7 @@ function buildCommands(pi: ExtensionAPI): CommandEntry[] {
 			id: `ext.${cmd.name}`,
 			label: `/${cmd.name}`,
 			category,
-			execute: cmd.source === "extension" && cmd.name === "plan"
-				? (pi) => pi.events.emit(PLAN_MODE_DIRECT_TOGGLE_EVENT, undefined)
-				: (pi) => pi.sendUserMessage(`/${cmd.name}`),
+			execute: (pi) => pi.sendUserMessage(`/${cmd.name}`, { expandPromptTemplates: true }),
 		});
 	}
 

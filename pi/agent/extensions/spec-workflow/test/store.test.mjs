@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { workflowDirectory, saveArtifact, loadRun, acquireLease } from '../store.js';
+import { createRun } from '../scheduler.js';
+const spec = { title: 'Fix', markdown: '# Fix', criteria: [{ id: 'AC-1', outcome: 'Works', verification: 'Run checks' }] };
+test('atomic records reject spec drift and checkout leases prevent concurrent writers', async t => {
+ const cwd = await mkdtemp(path.join(os.tmpdir(), 'workflow-store-'));
+ t.after(() => rm(cwd, { recursive: true, force: true }));
+ const run = createRun(spec, {}, null);
+ const directory = await workflowDirectory(cwd, run.id);
+ await saveArtifact(directory, 'run.json', run);
+ assert.equal((await loadRun(cwd, run.id)).run.specHash, run.specHash);
+ const release = await acquireLease(cwd, run.id);
+ await assert.rejects(() => acquireLease(cwd, run.id), /already owned/);
+ await release(); await (await acquireLease(cwd, run.id))();
+ const file = path.join(directory, 'run.json');
+ const altered = JSON.parse(await readFile(file, 'utf8')); altered.spec.markdown = 'different';
+ await writeFile(file, JSON.stringify(altered));
+ await assert.rejects(() => loadRun(cwd, run.id), /integrity/);
+ await assert.rejects(() => workflowDirectory(cwd, '../escape'), /Invalid/);
+});

@@ -29,10 +29,8 @@ const EXTENSION_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SRT_ROUTING_EXTENSION_PATH = path.join(EXTENSION_DIR, "index.ts");
 
 export const HOST_ADAPTER_NAMES = Object.freeze([
-  "plan_progress",
-  "complete_plan",
-  "complete_stage",
-  "show_plan",
+  "show_spec",
+  "run_workflow",
   "subagent",
   "ketch_search",
   "ketch_scrape",
@@ -90,10 +88,10 @@ export function createHostAdapterManifest(): ReadonlyMap<string, AdapterSpec> {
     ]),
   });
 
-  for (const name of ["show_plan", "plan_progress", "complete_plan", "complete_stage"]) {
+  for (const name of ["show_spec", "run_workflow"]) {
     specs.push({
       name,
-      hostEffects: Object.freeze(["validated plan/ledger persistence under the current workspace"]),
+      hostEffects: Object.freeze(["validated spec/run/evidence persistence and child scheduling under the current workspace; repository commands use routed tools"]),
     });
   }
   specs.push({

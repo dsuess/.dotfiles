@@ -3,7 +3,7 @@ import { PREPARATION_EVENT, preparationLabel } from "./srt-tool-routing/preparat
  * Rich Statusbar Extension — Catppuccin Mocha Powerline
  *
  * Matches the @owloops/claude-powerline color scheme:
- *   Segment 1: CWD              — mauve/plan-peach bg, dark text (#1e1e2e)
+ *   Segment 1: CWD              — mauve bg, dark text (#1e1e2e)
  *   Segment 2: Model + thinking — surface0 bg (#313244), text fg
  *   Segment 3: Current context  — surface0 bg (#313244), blue accent (#89b4fa)
  *   Segment 4: Session cost     — surface0 bg (#313244), muted accent
@@ -20,10 +20,7 @@ import {
 	type SandboxLifecycleEvent,
 } from "./srt-tool-routing/events.ts";
 import { compactSandboxStatus } from "./srt-tool-routing/status-view.ts";
-import {
-	PLAN_MODE_WORKFLOW_STATE_EVENT,
-	type PlanModeWorkflowStateEvent,
-} from "./plan-mode/events.ts";
+
 
 // ── Catppuccin Mocha RGB ───────────────────────────────────────────
 
@@ -101,19 +98,6 @@ function fmtCost(dollars: number): string {
 	return `$${dollars.toFixed(2)}`;
 }
 
-function composeWithRightMarker(left: string, marker: string, width: number): string {
-	const safeWidth = Math.max(0, width);
-	if (safeWidth === 0) return "";
-
-	const markerWidth = visibleWidth(marker);
-	if (safeWidth <= markerWidth) return truncateToWidth(marker, safeWidth, "");
-
-	const leftWidth = safeWidth - markerWidth - 1;
-	const clippedLeft = truncateToWidth(left, leftWidth, "");
-	const gap = " ".repeat(safeWidth - visibleWidth(clippedLeft) - markerWidth);
-	return clippedLeft + R + gap + marker;
-}
-
 // ── Nerd Font icons ────────────────────────────────────────────────
 
 // Gauge icons that dynamically change with context fill level
@@ -169,7 +153,6 @@ export default function (pi: ExtensionAPI) {
 		}
 		requestFooterRender?.();
 	};
-	let workflowMode: PlanModeWorkflowStateEvent["mode"] = "normal";
 	let sandboxLifecycle: SandboxLifecycleEvent | undefined;
 	let requestFooterRender: (() => void) | undefined;
 
@@ -178,12 +161,7 @@ export default function (pi: ExtensionAPI) {
 		requestFooterRender?.();
 	});
 
-	pi.events.on(PLAN_MODE_WORKFLOW_STATE_EVENT, (data) => {
-		const { mode } = data as PlanModeWorkflowStateEvent;
-		if (workflowMode === mode) return;
-		workflowMode = mode;
-		requestFooterRender?.();
-	});
+
 
 	pi.on("thinking_level_select", () => {
 		requestFooterRender?.();
@@ -217,8 +195,7 @@ export default function (pi: ExtensionAPI) {
 				invalidate() {},
 				render(width: number): string[] {
 					let line = "";
-					const planningActive = workflowMode === "planning";
-					const cwdColor = planningActive ? P.peach : P.mauve;
+					const cwdColor = P.mauve;
 
 					// ── Segment 1: CWD — mode color bg, dark text ──
 					const cwd = fishShorten(ctx.cwd);
@@ -262,19 +239,17 @@ export default function (pi: ExtensionAPI) {
 					line += sep(P.surface0, P.crust) + R;
 
 					const safeWidth = Math.max(0, width);
-					const marker = R + cf(P.overlay0, "[PLANNING]") + R;
-					const markerSpace = planningActive ? visibleWidth(marker) + 1 : 0;
 					// Keep off authority visible when the ordinary segment would be clipped.
 					if (compact && sandboxLifecycle?.mode === "off" &&
-						safeWidth < beforeSandboxWidth + visibleWidth(sandboxSegment) + markerSpace) {
+						safeWidth < beforeSandboxWidth + visibleWidth(sandboxSegment)) {
 						const label = safeWidth >= visibleWidth(compact.label) ? compact.label
 							: safeWidth >= visibleWidth("sandbox: off") ? "sandbox: off" : "off";
 						line = R + cf(P.red, label) + R + " " + line.replace(sandboxSegment, "");
-						if (safeWidth < visibleWidth(label) + markerSpace) {
+						if (safeWidth < visibleWidth(label)) {
 							return [truncateToWidth(line, safeWidth, ""), ...(preparationText ? [truncateToWidth(preparationText, safeWidth, "")] : [])];
 						}
 					}
-					return [planningActive ? composeWithRightMarker(line, marker, safeWidth) : truncateToWidth(line, safeWidth, ""), ...(preparationText ? [truncateToWidth(preparationText, safeWidth, "")] : [])];
+					return [truncateToWidth(line, safeWidth, ""), ...(preparationText ? [truncateToWidth(preparationText, safeWidth, "")] : [])];
 				},
 			};
 		});

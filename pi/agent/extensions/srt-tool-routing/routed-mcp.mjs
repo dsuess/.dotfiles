@@ -1,5 +1,4 @@
 import { preparation, observeConnection } from "./preparation.mjs";
-import { readReviewedSerena, validateReviewedEntry, SERENA_INSPECTION_TOOLS } from "./serena-profile.mjs";
 import { ApprovedHttpTransport } from "./http-transport.mjs";
 import { RoutedMcpTransport } from "./mcp-transport.mjs";
 import { createAsyncWorkspaceApproval } from "./async-authority.mjs";
@@ -7,10 +6,9 @@ import { stable } from "./workspace-approval.mjs";
 
 const same = (a, b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
 const prefix = (name) => `mcp__${name.replaceAll("-", "_")}__`;
-const inspectionNames = new Set(SERENA_INSPECTION_TOOLS.map((name) => `mcp__serena__${name}`));
 
 /** Only eligible user and approved project entries reach the upstream manager's routed transport. */
-export function installReviewedMcp(pi, { factory, connect, createHttpTransport, prepareLoadout, canDeclare = () => true, onToolsChanged = () => {}, approval = createAsyncWorkspaceApproval() }) {
+export function installReviewedMcp(pi, { factory, connect, createHttpTransport, prepareLoadout, onToolsChanged = () => {}, approval = createAsyncWorkspaceApproval() }) {
   let context;
   let managerCommand;
   let startManager;
@@ -38,31 +36,18 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
   const transports = new Map();
   const records = new Map();
   const live = (record) => Boolean(record && record.desiredDirect && transports.get(record.server.entry.name) === record.transport && !record.transport.closed && record.transport.channel && record.transport.channel.policyGeneration === record.transport.client.policyGeneration);
-  const inspection = new Map();
-  const isInspection = (record) => {
-    if (record?.server.entry.scope !== "project" || record?.server.launch.url || !live(record) || !inspectionNames.has(record.definition.name)) return false;
-    return inspection.get(record.server)?.has(record.definition.name.slice(prefix("serena").length)) === true;
-  };
   const validateServer = async server => {
     await approval.validate(server);
     if (retired) throw new Error("Routed MCP runtime retired");
-    if (server.entry.scope !== "project" || server.launch.url || server.entry.name !== "serena") return;
-    try {
-      const reviewed = approval.inspection
-        ? await approval.inspection(server, context.cwd, context?.isProjectTrusted?.() === true)
-        : (() => { const entry = readReviewedSerena({ cwd: context.cwd, projectTrusted: context?.isProjectTrusted?.() === true }); return { entry, launch: validateReviewedEntry(entry, context.cwd) }; })();
-      inspection.set(server, new Set(same(reviewed.launch, server.launch) ? Object.entries(reviewed.entry.config.toolExposure).filter(([, exposure]) => exposure === "direct").map(([name]) => name) : []));
-    } catch { inspection.delete(server); }
   };
 
   const register = (record) => {
-    const exposure = live(record) && canDeclare(record.definition.name, isInspection(record)) ? "direct" : "hidden";
+    const exposure = live(record) ? "direct" : "hidden";
     pi.registerTool({ ...record.definition, exposure, prepareLoadout, execute: async (...args) => {
       if (records.get(record.definition.name) !== record || !live(record)) throw new Error("Routed MCP tool authority is retired");
       try { await validateServer(record.server); }
       catch (error) { void record.transport.close().catch(() => {}); throw error; }
       if (records.get(record.definition.name) !== record || !live(record)) throw new Error("Routed MCP tool authority retired during validation");
-      if (!canDeclare(record.definition.name, isInspection(record))) throw new Error("Planning mode blocks unreviewed routed MCP tools");
       return record.definition.execute(...args);
     } });
   };
@@ -185,7 +170,7 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
     const previous = records.get(definition.name);
     if (definition.exposure === "hidden") {
       // Upstream uses hideTools on reconnect; never bind a withdrawal to a new
-      // channel or resurrect a withdrawn offering on planning exit.
+      // channel or resurrect a withdrawn offering during declaration refresh.
       if (previous) { previous.desiredDirect = false; register(previous); onToolsChanged(); }
       return;
     }
@@ -232,9 +217,8 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
   return {
     isAdmitted: (tool) => {
       const record = records.get(tool.name);
-      return Boolean(live(record) && tool.parameters === record.definition.parameters && tool.exposure === "direct" && canDeclare(tool.name, isInspection(record)));
+      return Boolean(live(record) && tool.parameters === record.definition.parameters && tool.exposure === "direct");
     },
-    isInspection: (name) => isInspection(records.get(name)),
     validateCurrent: async () => {
       let valid = false;
       for (const transport of transports.values()) {
