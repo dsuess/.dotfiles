@@ -91,11 +91,9 @@ for argument in ${pi_args[@]+"${pi_args[@]}"}; do
   esac
 done
 
-# The client validates the pinned package and prepares a capability descriptor.
-# Pi itself stays host-native; no model tools are enabled until the extension
-# has attached to the ready controller.
-startup="$(node "$CONTROLLER_CLIENT" preflight --launch-dir "$(pwd -P)" --pi "$real_pi")" || fail "controller preflight failed"
-[[ "$startup" =~ ^[A-Za-z0-9+/=]+$ ]] || fail "controller returned an invalid capability descriptor"
+# Cold root authority is process-bound, not a controller capability. Descendant
+# launchers must retain (never replace) this PID until attachment is available.
+cold_root_pid="${PI_SRT_ROUTING_COLD_ROOT_PID:-$$}"
 
 # In print mode only, a whole prompt beginning with ! is a direct SRT Bash
 # operation. It deliberately bypasses the model, but never the controller.
@@ -118,6 +116,8 @@ if [[ "$print_mode" == true && "$json_or_rpc" == false && "$print_prompt" == \!*
   bang_command="${print_prompt#\!}"
   [[ "$bang_command" == \!* ]] && bang_command="${bang_command#\!}"
   [[ -n "$bang_command" ]] || fail "leading ! requires a command"
+  startup="$(node "$CONTROLLER_CLIENT" preflight --launch-dir "$(pwd -P)" --pi "$real_pi")" || fail "controller preflight failed"
+  [[ "$startup" =~ ^[A-Za-z0-9+/=]+$ ]] || fail "controller returned an invalid capability descriptor"
   exec node "$CONTROLLER_CLIENT" bash "$startup" "$(pwd -P)" "$bang_command"
 fi
 
@@ -127,5 +127,5 @@ fi
 exec /usr/bin/env \
   PATH="${real_pi%/*}:$PATH" \
   PI_SRT_ROUTING=1 \
-  PI_SRT_ROUTING_STARTUP_DESCRIPTOR="$startup" \
+  PI_SRT_ROUTING_COLD_ROOT_PID="$cold_root_pid" \
   "$real_pi" --no-builtin-tools ${pi_args[@]+"${pi_args[@]}"}

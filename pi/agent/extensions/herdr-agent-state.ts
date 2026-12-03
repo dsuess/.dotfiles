@@ -1,6 +1,6 @@
 // installed by herdr
 // managed by herdr; reinstalling or updating the integration overwrites this file.
-// add custom hooks/plugins beside this file instead of editing it.
+// LOCAL PATCH: preserve non-blocking startup and lifecycle retirement when regenerating.
 // HERDR_INTEGRATION_ID=pi
 // HERDR_INTEGRATION_VERSION=8
 // @ts-nocheck
@@ -46,11 +46,14 @@ function sendRequestAttempt(request: unknown, timeoutMs: number): Promise<boolea
   });
 }
 
+let reportGeneration = 0;
+
 async function sendRequest(request: unknown): Promise<void> {
+  const generation = reportGeneration;
   if (await sendRequestAttempt(request, 500)) {
     return;
   }
-  await sendRequestAttempt(request, 1500);
+  if (generation === reportGeneration) await sendRequestAttempt(request, 1500);
 }
 
 type AgentState = "working" | "blocked" | "idle";
@@ -172,86 +175,96 @@ async function drainStateQueue(): Promise<void> {
   }
 }
 
-export default function (pi) {
-  if (!enabled()) {
-    return;
-  }
-
-  let agentActive = false;
-  let blockedCount = 0;
-  let blockedMessage: string | undefined;
-  let lastState: AgentState | undefined;
-  let lastMessage: string | undefined;
-  let rootSession = false;
-
-  function desiredState() {
-    if (blockedCount > 0) {
-      return { state: "blocked" as const, message: blockedMessage };
-    }
-    if (agentActive) {
-      return { state: "working" as const, message: undefined };
-    }
-    return { state: "idle" as const, message: undefined };
-  }
-
-  function publishState(force = false) {
-    const next = desiredState();
-    if (!force && next.state === lastState && next.message === lastMessage) {
+export function createHerdrAgentStateExtension(report = reportSession, state = queueState, isEnabled = enabled) {
+  return function (pi) {
+    if (!isEnabled()) {
       return;
     }
-    lastState = next.state;
-    lastMessage = next.message;
-    queueState(next.state, next.message);
-  }
 
-  pi.events.on("herdr:blocked", (data) => {
-    if (!rootSession) {
-      return;
-    }
-    if (!data?.active) {
-      blockedCount = Math.max(0, blockedCount - 1);
-      if (blockedCount === 0) {
-        blockedMessage = undefined;
+    let agentActive = false;
+    let blockedCount = 0;
+    let blockedMessage: string | undefined;
+    let lastState: AgentState | undefined;
+    let lastMessage: string | undefined;
+    let rootSession = false;
+
+    function desiredState() {
+      if (blockedCount > 0) {
+        return { state: "blocked" as const, message: blockedMessage };
       }
+      if (agentActive) {
+        return { state: "working" as const, message: undefined };
+      }
+      return { state: "idle" as const, message: undefined };
+    }
+
+    function publishState(force = false) {
+      const next = desiredState();
+      if (!force && next.state === lastState && next.message === lastMessage) {
+        return;
+      }
+      lastState = next.state;
+      lastMessage = next.message;
+      state(next.state, next.message);
+    }
+
+    pi.events.on("herdr:blocked", (data) => {
+      if (!rootSession) {
+        return;
+      }
+      if (!data?.active) {
+        blockedCount = Math.max(0, blockedCount - 1);
+        if (blockedCount === 0) {
+          blockedMessage = undefined;
+        }
+        publishState();
+        return;
+      }
+
+      blockedCount += 1;
+      blockedMessage = data.label;
       publishState();
-      return;
-    }
+    });
 
-    blockedCount += 1;
-    blockedMessage = data.label;
-    publishState();
-  });
+    pi.on("session_start", async (event, ctx) => {
+      // TUI only: RPC/JSON/print modes are headless (no PTY herdr can display),
+      // and RPC still reports hasUI=true, so mode is the reliable gate.
+      if (ctx?.mode !== "tui") {
+        return;
+      }
+      rootSession = true;
+      updateSessionRef(ctx);
+      void report(event?.reason);
+      // A reload can replace this extension mid-run without emitting another agent_start.
+      agentActive = ctx?.isIdle?.() === false;
+      publishState(true);
+    });
 
-  pi.on("session_start", async (event, ctx) => {
-    // TUI only: RPC/JSON/print modes are headless (no PTY herdr can display),
-    // and RPC still reports hasUI=true, so mode is the reliable gate.
-    if (ctx?.mode !== "tui") {
-      return;
-    }
-    rootSession = true;
-    updateSessionRef(ctx);
-    await reportSession(event?.reason);
-    // A reload can replace this extension mid-run without emitting another agent_start.
-    agentActive = ctx?.isIdle?.() === false;
-    publishState(true);
-  });
+    pi.on("session_shutdown", () => {
+      rootSession = false;
+      reportGeneration++;
+      queuedState = undefined;
+    });
 
-  pi.on("agent_start", (_event, ctx) => {
-    if (!rootSession) {
-      return;
-    }
-    updateSessionRef(ctx);
-    void reportSession();
-    agentActive = true;
-    publishState();
-  });
+    pi.on("agent_start", (_event, ctx) => {
+      if (!rootSession) {
+        return;
+      }
+      updateSessionRef(ctx);
+      void report();
+      agentActive = true;
+      publishState();
+    });
 
-  pi.on("agent_settled", (_event, ctx) => {
-    if (!rootSession || ctx?.isIdle?.() !== true) {
-      return;
-    }
+    pi.on("agent_settled", (_event, ctx) => {
+      if (!rootSession || ctx?.isIdle?.() !== true) {
+        return;
+      }
 
-    agentActive = false;
-    publishState();
-  });
+      agentActive = false;
+      publishState();
+    });
+  };
 }
+
+export default createHerdrAgentStateExtension();

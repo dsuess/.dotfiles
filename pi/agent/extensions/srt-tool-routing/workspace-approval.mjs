@@ -244,7 +244,8 @@ export function createWorkspaceApproval({ store = new WorkspaceApprovalStore(), 
     catch (cause) { error = cause.message; return { workspace: context?.cwd, servers: [], errors: [error] }; }
   };
   return {
-    async initialize(ctx, retry = false) {
+    async initialize(ctx, retry = false, signal, onApproval = () => {}) {
+      if (signal?.aborted) return;
       context = ctx;
       if (retry || (ctx.sessionManager && session !== ctx.sessionManager)) attempted = false;
       session = ctx.sessionManager;
@@ -253,15 +254,18 @@ export function createWorkspaceApproval({ store = new WorkspaceApprovalStore(), 
         const approved = store.matching(current);
         if (!current.servers.length || approved.length === current.servers.length || attempted || !ctx.hasUI || ctx.mode !== "tui") return;
         attempted = true;
+        onApproval(true);
         // Arguments and literal env can contain credentials. Only show executable,
         // argument count, working directory, and environment variable names.
         const summary = current.servers.map(({ entry, launch }) => launch.url ? `${entry.name}: ${launch.url} (host HTTP proxy access; not SRT)` : `${entry.name}: ${launch.argv[0]} (${launch.argv.length - 1} arguments)\ncwd: ${launch.cwd}\nenv names: ${Object.keys(launch.env).join(", ") || "none"}`).join("\n\n");
-        if (!await ctx.ui.confirm("Approve routed project MCP?", `${current.workspace}\n\n${summary}\n\nStdio launchers can change without reapproval and remain sandboxed. HTTP authorizes host proxy access only; proxy operations are outside SRT. No OAuth or filesystem grants. Non-hidden tools are exposed directly.`)) return;
+        if (!await ctx.ui.confirm("Approve routed project MCP?", `${current.workspace}\n\n${summary}\n\nStdio launchers can change without reapproval and remain sandboxed. HTTP authorizes host proxy access only; proxy operations are outside SRT. No OAuth or filesystem grants. Non-hidden tools are exposed directly.`, { signal })) return;
+        if (signal?.aborted) return;
         const after = projectSnapshot();
         if (snapshotDigest(current) !== snapshotDigest(after)) throw fail("configuration changed during confirmation; use /mcp approve to retry");
         await store.approve(after, projectSnapshot);
         error = undefined;
-      } catch (cause) { error = cause.message; ctx.ui?.notify?.(error, "warning"); }
+      } catch (cause) { error = cause.message; if (!signal?.aborted) ctx.ui?.notify?.(error, "warning"); }
+      finally { onApproval(false); }
     },
     load,
     validate(server) {

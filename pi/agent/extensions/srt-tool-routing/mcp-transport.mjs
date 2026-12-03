@@ -36,7 +36,8 @@ export class RoutedMcpTransport {
         if (this.readinessAbort.signal.aborted) stop();
       });
       if (this.closed) throw closedError();
-      const launch = this.validate(); // Revalidate at every fresh connection.
+      const launch = await this.validate(); // Revalidate at every fresh connection.
+      if (this.closed) throw closedError();
       this.client = client;
       this.removeTerminal = client.onTerminal((error) => this.fail(error));
       this.channel = await client.openProcess(launch.argv, { cwd: launch.cwd, env: launch.env, onEvent: (name, data) => this.receive(name, data) });
@@ -80,7 +81,8 @@ export class RoutedMcpTransport {
     this.queuedBytes += payload.length;
     const sending = this.queue.then(async () => {
       if (this.closed) throw closedError();
-      this.validate(); // Approval may be revoked while a request waits in the queue.
+      await this.validate(); // Approval may be revoked while a request waits in the queue.
+      if (this.closed) throw closedError();
       if (this.channel.policyGeneration !== this.client.policyGeneration) throw new Error("Sandboxed MCP policy generation is retired");
       await this.channel.send(payload);
     });

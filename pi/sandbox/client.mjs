@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -74,7 +74,7 @@ function descriptorFor(launchDir) {
   removeOrphanControllers(base.workspaceKey);
   removeStale(base); return { ...base, token: randomBytes(32).toString("hex") };
 }
-function start(descriptor) { if (stateIsUsable(descriptor)) return; const child = spawn(process.execPath, [controller, Buffer.from(JSON.stringify(descriptor)).toString("base64")], { detached: true, stdio: "ignore", cwd: descriptor.workspaceRoot, env: process.env }); child.unref(); }
+function start(descriptor) { if (stateIsUsable(descriptor)) return null; const child = spawn(process.execPath, [controller, Buffer.from(JSON.stringify(descriptor)).toString("base64")], { detached: true, stdio: "ignore", cwd: descriptor.workspaceRoot, env: process.env }); child.unref(); return child.pid; }
 function waitForPublishedState(descriptor) {
   let ready;
   for (let attempt = 0; attempt < 250; attempt += 1) {
@@ -99,9 +99,35 @@ function withStartupLock(workspaceKey, operation) {
   }
   throw new Error("timed out waiting for controller startup lock");
 }
+// Keep synchronous trusted bootstrap (filesystem locks, process inspection and
+// publication polling) outside Pi's UI thread. Do not kill the helper on abort:
+// collect its descriptor and retire only the controller it actually started.
+export function beginControllerStartupAsync({ launchDirectory = process.cwd(), signal } = {}) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [path.join(HERE, "client-cli.mjs"), "preflight", "--launch-dir", launchDirectory],
+      { maxBuffer: 1024 * 1024 }, (error, stdout) => {
+        if (error) return reject(error);
+        try {
+          const descriptor = validateDescriptor(JSON.parse(Buffer.from(stdout, "base64").toString("utf8")));
+          if (signal?.aborted) { stopStartedController(descriptor); signal.throwIfAborted(); }
+          resolve(descriptor);
+        } catch (failure) { reject(failure); }
+      });
+  });
+}
+
 export function beginControllerStartup({ launchDirectory }) {
   const scope = discoverRepositoryScope({ launchDirectory, pathValue: process.env.PATH });
-  return withStartupLock(scope.workspaceKey, () => { const descriptor = descriptorFor(launchDirectory); start(descriptor); return waitForPublishedState(descriptor); });
+  return withStartupLock(scope.workspaceKey, () => {
+    const descriptor = descriptorFor(launchDirectory);
+    const startupPid = start(descriptor);
+    try { return { ...waitForPublishedState(descriptor), ...(startupPid ? { startupPid } : {}) }; }
+    catch (error) {
+      if (startupPid) { try { process.kill(startupPid, "SIGTERM"); } catch {} }
+      throw error;
+    }
+  });
 }
 export class ControllerClient {
   constructor(descriptor) {

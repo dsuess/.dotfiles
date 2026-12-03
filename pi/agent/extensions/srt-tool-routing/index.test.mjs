@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { createPiJiti, piPackageRoot } from "../../../test-helpers.mjs";
 import { SERENA_PROFILE, SERENA_TOOLS } from "./serena-profile.mjs";
+import { createAsyncWorkspaceApproval } from "./async-authority.mjs";
 import { createWorkspaceApproval, WorkspaceApprovalStore } from "./workspace-approval.mjs";
 const { runToolCall } = await import(path.join(piPackageRoot, "node_modules/@earendil-works/pi-agent-core/dist/index.js"));
 
@@ -141,7 +142,7 @@ function createHarness(t, options = {}) {
   };
   const client = options.client ?? fakeClient();
   const mcpExecutions = [], channels = [];
-  let offerings = [...SERENA_TOOLS, "execute_shell_command"];
+  let offerings = options.offerings ?? [...SERENA_TOOLS, "execute_shell_command"];
   if (options.reviewedMcp || options.projectMcp || options.userMcp) {
     const status = client.status.bind(client);
     client.status = async () => ({ ...await status(), workspaceRoot });
@@ -194,12 +195,13 @@ function createHarness(t, options = {}) {
   let control;
   extensionModule.createSrtToolRoutingSandboxExtension({
     env,
-    mcpApproval: createWorkspaceApproval({ store: new WorkspaceApprovalStore(root), agentDir }),
+    mcpApproval: options.asyncApproval ? createAsyncWorkspaceApproval({ home: root, agentDir }) : createWorkspaceApproval({ store: new WorkspaceApprovalStore(root), agentDir }),
     createHttpTransport: (options) => extensionModule.createInstalledHttpTransport(options, path.join(piPackageRoot, "dist/bundle/cli.js")),
     onControl: (value) => { control = value; },
     statusIntervalMs: options.statusIntervalMs,
     auditOptions: { extensionPath: EXTENSION_PATH, agentDir: AGENT_DIR },
     acquire: options.acquire,
+    bootstrap: options.bootstrap,
     async connect(request) {
       connectCalls.push(request);
       if (options.connectError) throw new Error(options.connectError);
@@ -233,12 +235,15 @@ function createHarness(t, options = {}) {
       notify: () => {},
       confirm: async () => options.mcpApprove !== false,
     },
+    abort() {},
     shutdown() { shutdownCalls += 1; },
   };
   const emit = async (name, event = {}) => {
     if (name === "before_agent_start") event = { systemPromptOptions: { sections: {} }, ...event };
     let result;
-    for (const handler of handlers.get(name) ?? []) {
+    const ordered = [...(handlers.get(name) ?? [])];
+    if (name === "session_start" && options.reverseStartup) ordered.reverse();
+    for (const handler of ordered) {
       const next = await handler(event, ctx);
       if (next !== undefined) result = next;
     }
@@ -282,9 +287,10 @@ function createHarness(t, options = {}) {
 test("session handshake activates only requested replacements and trusted current tools", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   assert.deepEqual(harness.active().sort(), ["bash", "read"]);
   assert.equal(harness.connectCalls.length, 1);
-  assert.equal(harness.getAllToolsCalls(), 1, "session_start reuses its first complete inventory audit");
+  assert.ok(harness.getAllToolsCalls() > 0, "demand audits the complete inventory");
   const handshake = JSON.parse(fs.readFileSync(harness.handshake, "utf8"));
   assert.equal(handshake.ok, true);
   assert.equal(handshake.sidecarId, "vm-shared");
@@ -295,6 +301,7 @@ test("missing optional host adapters do not prevent startup", async (t) => {
   const harness = createHarness(t);
   delete harness.env.PI_SRT_ROUTING_HOST_TOOLS;
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   assert.equal((await harness.emit("input")).action, "continue");
   assert.equal(JSON.parse(fs.readFileSync(harness.handshake, "utf8")).ok, true);
   assert.deepEqual(harness.active().sort(), ["bash", "read"]);
@@ -310,6 +317,7 @@ test("configured host adapters remain callable without manual provenance checks"
     path: "/changed/package/index.ts", source: "changed", scope: "project", origin: "package",
   });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   assert.deepEqual(harness.active().sort(), ["bash", "ketch_search", "read"]);
   assert.equal(await harness.emit("tool_call", { toolName: "ketch_search", toolCallId: "host-1", input: {} }), undefined);
   assert.deepEqual(harness.definitions.get("read").prepareLoadout({ declared: [{ name: "ketch_search" }] }).hiddenDeclarations, []);
@@ -324,12 +332,14 @@ test("retained off mode reload does not require optional host adapters", async (
   delete first.env.PI_SRT_ROUTING_HOST_TOOLS;
   await first.emit("session_start", { reason: "startup" });
   await first.emit("input");
+  await first.emit("input");
   await first.control.setMode("off", first.ctx);
   await first.emit("session_shutdown", { reason: "reload" });
 
   const reloaded = createHarness(t, { sessionManager });
   delete reloaded.env.PI_SRT_ROUTING_HOST_TOOLS;
   await reloaded.emit("session_start", { reason: "reload" });
+  await reloaded.emit("input");
   assert.equal((await reloaded.emit("input")).action, "continue");
   assert.equal(reloaded.control.getMode().mode, "off");
   assert.deepEqual(reloaded.active().sort(), ["bash", "read"]);
@@ -340,6 +350,7 @@ test("retained off mode reload does not require optional host adapters", async (
 test("unknown and source-spoofed tools are removed and blocked before execution", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   const unknown = await harness.emit("tool_call", {
     toolName: "unknown_host_tool",
     toolCallId: "unknown-1",
@@ -373,6 +384,7 @@ test("verified late MCP offerings pass the real tool pipeline; identical names w
   if (!fs.existsSync(SERENA_PROFILE.workspace)) { t.skip("Reviewed Visonic checkout is not installed on this machine"); return; }
   const harness = createHarness(t, { reviewedMcp: true });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   assert.equal(harness.channels.length, 0, "background MCP startup follows controller readiness");
   await harness.emit("before_agent_start");
   const name = "mcp__serena__get_symbols_overview";
@@ -411,6 +423,7 @@ test("late MCP registration composes with the real planning guard and restores o
   harness.ctx.sessionManager.getBranch = () => [];
   plan.default(harness.pi);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.commands.get("plan").handler("", harness.ctx);
   await harness.emit("before_agent_start");
   const read = "mcp__serena__get_symbols_overview", edit = "mcp__serena__replace_symbol_body";
@@ -433,6 +446,7 @@ test("policy refresh reconnects lazily; core off mode never grants a host Serena
   if (!fs.existsSync(SERENA_PROFILE.workspace)) { t.skip("Reviewed Visonic checkout is not installed on this machine"); return; }
   const harness = createHarness(t, { reviewedMcp: true });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.emit("before_agent_start");
   const name = "mcp__serena__get_symbols_overview";
   await harness.control.setMode("off", harness.ctx);
@@ -455,6 +469,7 @@ test("verified MCP authority is retired on every conversation/runtime replacemen
   for (const reason of ["reload", "new", "resume", "fork", "quit"]) {
     const first = createHarness(t, { reviewedMcp: true });
     await first.emit("session_start", { reason: "startup" });
+  await first.emit("input");
     await first.emit("before_agent_start");
     const name = "mcp__serena__get_symbols_overview";
     const retiredDefinition = first.definitions.get(name);
@@ -474,6 +489,7 @@ test("verified MCP authority is retired on every conversation/runtime replacemen
 test("baseline regression: a late direct Serena declaration is rejected without verified channel authority", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   const name = "mcp__serena__get_symbols_overview";
   let executions = 0;
   harness.pi.registerTool({ name, exposure: "direct", parameters: { type: "object", properties: {} }, execute: async () => { executions++; return { content: [], details: undefined }; } });
@@ -496,6 +512,7 @@ test("baseline regression: a late direct Serena declaration is rejected without 
 test("user Bash runs synchronous planning preflight before any controller RPC", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   let controllerCalls = 0;
   harness.client.exec = async () => {
     controllerCalls += 1;
@@ -526,8 +543,9 @@ test("interactive startup publishes starting and queues input and Bash until roo
   const lifecycle = [];
   harness.pi.events.on("srt-tool-routing:lifecycle", (event) => lifecycle.push(event));
   await harness.emit("session_start", { reason: "startup" });
+
   assert.deepEqual(harness.active(), []);
-  assert.equal(lifecycle.at(-1).health, "starting");
+  assert.equal(lifecycle.at(-1).health, "not initialized");
   let inputSettled = false;
   const queuedInput = harness.emit("input", { text: "queued", source: "interactive" }).then((value) => { inputSettled = true; return value; });
   let bashSettled = false;
@@ -558,6 +576,7 @@ test("unexpected terminal client failures disable routing without waiting for st
   const lifecycle = [];
   harness.pi.events.on("srt-tool-routing:lifecycle", (event) => lifecycle.push(event));
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   client.failTransport();
   assert.deepEqual(harness.active(), []);
   assert.equal(harness.shutdownCalls(), 1);
@@ -569,6 +588,7 @@ test("retired client transport failures do not fail a replacement runtime", asyn
   const client = fakeClient();
   const harness = createHarness(t, { client });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.emit("session_shutdown", { reason: "new" });
   client.failTransport();
   assert.equal(harness.shutdownCalls(), 0);
@@ -580,10 +600,12 @@ test("root shutdown aborts pending acquisition and releases an acquired lease on
     root: true,
     acquire: async ({ signal: nextSignal }) => {
       signal = nextSignal;
-      return new Promise(() => {});
+      return new Promise((_resolve, reject) => nextSignal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }));
     },
   });
   await pending.emit("session_start", { reason: "startup" });
+  void pending.emit("input");
+  while (!signal) await new Promise(resolve => setTimeout(resolve, 1));
   await pending.emit("session_shutdown", { reason: "quit" });
   assert.equal(signal.aborted, true);
 
@@ -595,6 +617,8 @@ test("root shutdown aborts pending acquisition and releases an acquired lease on
   });
   ready.client.release = async () => { releases += 1; };
   await ready.emit("session_start", { reason: "startup" });
+  const readyDemand = ready.emit("input");
+  while (!resolveAcquire) await new Promise(resolve => setTimeout(resolve, 1));
   resolveAcquire({
     client: ready.client, leaseToken: HEX_A, manifest: { socketPath: "/tmp/controller.sock" },
     scope: { workspaceKey: HEX_C, canonicalWorkspaceRoot: "/physical/workspace" },
@@ -629,6 +653,7 @@ test("root replacements retain one lease and VM for every Pi replacement reason"
       },
     });
     await first.emit("session_start", { reason: "startup" });
+  await first.emit("input");
     const sidecarId = shared.PI_SRT_ROUTING_VM_ID;
     await first.emit("session_shutdown", { reason });
     assert.equal(firstClient.releaseCalls, 0, `${reason} must not release the root lease`);
@@ -637,6 +662,7 @@ test("root replacements retain one lease and VM for every Pi replacement reason"
 
     const second = createHarness(t, { env: shared, client: secondClient });
     await second.emit("session_start", { reason });
+    await second.emit("input");
     assert.equal(acquisitions, 1, `${reason} must not acquire a second root lease`);
     assert.equal(second.connectCalls.length, 1);
     assert.equal(second.connectCalls[0].adoptLease, true, `${reason} must transfer release ownership`);
@@ -662,9 +688,11 @@ test("pending root replacement cancels only the old waiter and leaves cold start
     }),
   });
   await first.emit("session_start", { reason: "startup" });
+  void first.emit("input");
   await first.emit("session_shutdown", { reason: "new" });
   assert.equal(firstSignal.aborted, true);
-  assert.ok(shared.PI_SRT_ROUTING_STARTUP_DESCRIPTOR, "replacement keeps the original startup descriptor");
+  assert.equal(shared.PI_SRT_ROUTING_STARTUP_DESCRIPTOR, undefined, "retired cold bootstrap is not reused");
+
   assert.equal(shared.PI_SRT_ROUTING_LEASE, undefined);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(first.shutdownCalls(), 0, "retired callback must not fail or shut down Pi");
@@ -672,6 +700,7 @@ test("pending root replacement cancels only the old waiter and leaves cold start
   const secondClient = fakeClient();
   const second = createHarness(t, {
     env: shared,
+    root: true,
     client: secondClient,
     acquire: async ({ startup }) => ({
       client: secondClient, leaseToken: HEX_A, manifest: { socketPath: startup.socketPath },
@@ -681,6 +710,7 @@ test("pending root replacement cancels only the old waiter and leaves cold start
     }),
   });
   await second.emit("session_start", { reason: "new" });
+  await second.emit("input");
   assert.deepEqual(second.active().sort(), ["bash", "read"]);
   assert.equal(shared.PI_SRT_ROUTING_ROOT_OWNER_PID, String(process.pid));
   await second.emit("session_shutdown", { reason: "quit" });
@@ -701,6 +731,7 @@ test("child replacements reconnect but never adopt or release the parent root le
     },
   });
   await child.emit("session_start", { reason: "startup" });
+  await child.emit("input");
   assert.equal(child.connectCalls[0].adoptLease, false);
   await child.emit("session_shutdown", { reason: "reload" });
   assert.equal(firstClient.releaseCalls, 0);
@@ -709,6 +740,7 @@ test("child replacements reconnect but never adopt or release the parent root le
   const replacementClient = fakeClient();
   const replacement = createHarness(t, { env: child.env, client: replacementClient });
   await replacement.emit("session_start", { reason: "reload" });
+  await replacement.emit("input");
   assert.equal(replacement.connectCalls[0].adoptLease, false);
   await replacement.emit("session_shutdown", { reason: "quit" });
   assert.equal(replacementClient.releaseCalls, 0);
@@ -722,6 +754,7 @@ test("retired status callbacks cannot change the replacement lifecycle", async (
   const lifecycle = [];
   harness.pi.events.on("srt-tool-routing:lifecycle", (event) => lifecycle.push(event.health));
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.ok(resolveStatus, "the old runtime began its status poll");
   await harness.emit("session_shutdown", { reason: "new" });
@@ -747,6 +780,7 @@ test("fatal root routing failures release the active lease before clearing capab
     }),
   });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   assert.deepEqual(await harness.emit("input", { text: "queued" }), { action: "handled" });
   assert.equal(client.releaseCalls, 1);
   assert.equal(harness.env.PI_SRT_ROUTING_LEASE, undefined);
@@ -755,9 +789,11 @@ test("fatal root routing failures release the active lease before clearing capab
 test("connection failure handles queued input without activating built-ins", async (t) => {
   const harness = createHarness(t, { connectError: "controller unavailable" });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   assert.deepEqual(await harness.emit("input", { text: "queued" }), { action: "handled" });
   assert.equal(harness.active().some((name) => ["read", "write", "edit", "bash", "grep", "find", "ls"].includes(name)), false);
   assert.equal(harness.shutdownCalls(), 1);
+  for (let i = 0; i < 100 && !fs.existsSync(harness.handshake); i++) await new Promise(resolve => setTimeout(resolve, 2));
   const handshake = JSON.parse(fs.readFileSync(harness.handshake, "utf8"));
   assert.equal(handshake.ok, false);
 });
@@ -791,6 +827,7 @@ test("an adopted root that cannot prove renewal authority fails closed", async (
     },
   });
   await harness.emit("session_start", { reason: "reload" });
+  await harness.emit("input");
   assert.deepEqual(await harness.emit("input", { text: "queued" }), { action: "handled" });
   assert.equal(supplied.token, "f".repeat(64));
   assert.deepEqual(harness.active(), []);
@@ -810,11 +847,13 @@ test("conversation-local off survives only extension reload, never replacement, 
     const sessionManager = {};
     const first = createHarness(t, { sessionManager });
     await first.emit("session_start", { reason: "startup" });
+  await first.emit("input");
     await first.control.setMode("off", first.ctx);
     assert.deepEqual(first.control.getMode(), { mode: "off", blockedReason: null });
     assert.equal(Object.values(first.env).includes("off"), false, "off is never environment authority");
     const child = createHarness(t, { env: { ...first.env }, sessionManager: {} });
     await child.emit("session_start", { reason: "reload" });
+  await child.emit("input");
     assert.equal(child.control.getMode().mode, "on", "another client cannot inherit off even with identical capabilities");
     await child.emit("session_shutdown", { reason: "quit" });
     await first.emit("session_shutdown", { reason: reason === "startup" ? "reload" : reason });
@@ -828,6 +867,7 @@ test("conversation-local off survives only extension reload, never replacement, 
 test("idle controls reject active tools, batches, user Bash, and policy transitions", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   for (const [start, end, event] of [
     ["agent_start", "agent_end", {}],
     ["tool_execution_start", "tool_execution_end", { toolCallId: "host-1", toolName: "ketch_search" }],
@@ -861,6 +901,7 @@ test("idle controls reject active tools, batches, user Bash, and policy transiti
 test("on waits for controller and effective policy, and failure blocks execution instead of host fallback", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.control.setMode("off", harness.ctx);
   let finish;
   harness.control.setPolicyVerifier(async () => new Promise((resolve) => { finish = resolve; }));
@@ -889,6 +930,7 @@ test("on waits for controller and effective policy, and failure blocks execution
 test("controller health failure while deliberately off retains host execution and reload choice", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.control.setMode("off", harness.ctx);
   harness.client.failTransport();
   assert.equal(harness.control.getMode().mode, "off");
@@ -909,6 +951,7 @@ test("controller health failure while deliberately off retains host execution an
     PI_SRT_ROUTING_POLICY_GENERATION: HEX_B, PI_SRT_ROUTING_IMAGE_GENERATION: HEX_A,
   });
   await replacement.emit("session_start", { reason: "reload" });
+  await replacement.emit("input");
   assert.deepEqual(await replacement.emit("input", { text: "x" }), { action: "continue" });
   assert.equal(replacement.control.getMode().mode, "off");
   assert.deepEqual(replacement.active().sort(), ["bash", "read"]);
@@ -922,10 +965,12 @@ test("controller health failure while deliberately off retains host execution an
 test("off cannot bypass normal startup readiness or trusted provenance", async (t) => {
   const harness = createHarness(t, { connectError: "controller unavailable" });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await assert.rejects(() => harness.control.setMode("off", harness.ctx), /controller unavailable/);
   assert.equal(harness.control.getMode().mode, "on");
   const ready = createHarness(t);
   await ready.emit("session_start", { reason: "startup" });
+  await ready.emit("input");
   await ready.control.setMode("off", ready.ctx);
   ready.sourceByName.set("bash", { path: "/tmp/spoofed.ts", scope: "user", origin: "top-level", baseDir: AGENT_DIR });
   assert.equal((await ready.emit("tool_call", { toolName: "bash" })).block, true);
@@ -937,6 +982,7 @@ test("off cannot bypass normal startup readiness or trusted provenance", async (
 test("off keeps the independent planning user-Bash preflight", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.control.setMode("off", harness.ctx);
   harness.pi.events.on(extensionModule.SANDBOX_BEFORE_USER_BASH_EVENT, (payload) => {
     payload.result = { result: { output: "Planning mode blocks mutations", exitCode: 126, cancelled: false, truncated: false } };
@@ -946,9 +992,9 @@ test("off keeps the independent planning user-Bash preflight", async (t) => {
   await harness.emit("session_shutdown", { reason: "quit" });
 });
 
-test("real planning extension blocks native-off mutations independently of routing mode", async (t) => {
+for (const reverseStartup of [false, true]) test(`real planning extension blocks native-off mutations (plan-first=${reverseStartup})`, async (t) => {
   const plan = await jiti.import(new URL("../plan-mode/index.ts", import.meta.url).pathname);
-  const harness = createHarness(t);
+  const harness = createHarness(t, { reverseStartup });
   const entries = [];
   Object.assign(harness.pi, {
     registerFlag() {}, getFlag: () => true, registerEntryRenderer() {}, registerShortcut() {},
@@ -958,6 +1004,7 @@ test("real planning extension blocks native-off mutations independently of routi
   harness.ctx.ui.setWidget = () => {};
   plan.default(harness.pi);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.emit("input", { text: "planning", source: "interactive" });
   const planningTools = harness.active();
   assert.equal(planningTools.includes("write"), false);
@@ -999,6 +1046,7 @@ test("actual child-runtime environment selection does not transmit parent off au
   const { runSubagent } = await import("../subagent/runtime.js");
   const parent = createHarness(t);
   await parent.emit("session_start", { reason: "startup" });
+  await parent.emit("input");
   await parent.control.setMode("off", parent.ctx);
   let childEnv;
   await runSubagent({
@@ -1026,6 +1074,7 @@ test("actual child-runtime environment selection does not transmit parent off au
   assert.equal(Object.values(childEnv).includes("off"), false);
   const child = createHarness(t, { env: childEnv });
   await child.emit("session_start", { reason: "startup" });
+  await child.emit("input");
   assert.equal(child.control.getMode().mode, "on");
   assert.equal(parent.control.getMode().mode, "off");
   await child.emit("session_shutdown", { reason: "quit" });
@@ -1050,15 +1099,18 @@ test("entrypoint attaches isolated policy services, retains snapshots only for r
   const first = createHarness(t, { sessionManager: manager, client: policyClient(HEX_A) });
   await first.emit("session_start", { reason: "startup" });
   await first.emit("input");
+  await first.emit("input");
   assert.equal((await first.control.getPolicyService().status()).effectiveRevision, HEX_A);
   await first.emit("session_shutdown", { reason: "reload" });
   const reloaded = createHarness(t, { sessionManager: manager, env: first.env, client: policyClient(HEX_C) });
   await reloaded.emit("session_start", { reason: "reload" });
   await reloaded.emit("input");
+  await reloaded.emit("input");
   assert.equal(reloaded.connectCalls[0].effectiveSnapshot.revision, HEX_A);
   assert.equal((await reloaded.control.getPolicyService().status()).effectiveRevision, HEX_A);
   const child = createHarness(t, { sessionManager: {}, env: { ...first.env }, client: policyClient(HEX_C) });
   await child.emit("session_start", { reason: "startup" });
+  await child.emit("input");
   await child.emit("input");
   assert.equal(child.connectCalls[0].effectiveSnapshot, undefined);
   assert.equal((await child.control.getPolicyService().status()).effectiveRevision, HEX_C);
@@ -1066,6 +1118,7 @@ test("entrypoint attaches isolated policy services, retains snapshots only for r
   await reloaded.emit("session_shutdown", { reason: "new" });
   const fresh = createHarness(t, { sessionManager: manager, env: reloaded.env, client: policyClient(HEX_C) });
   await fresh.emit("session_start", { reason: "new" });
+  await fresh.emit("input");
   await fresh.emit("input");
   assert.equal(fresh.connectCalls[0].effectiveSnapshot, undefined);
   assert.equal((await fresh.control.getPolicyService().status()).effectiveRevision, HEX_C);
@@ -1078,6 +1131,7 @@ test("registered sandbox commands bind literal paths and menu actions to trusted
   harness.ctx.ui.notify = (...args) => notifications.push(args);
   harness.pi.sendMessage = (message) => notices.push(message);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   const snapshot = { savedRevision: HEX_A, effectiveRevision: HEX_A, refreshNeeded: false,
     configPath: "/canonical/config.json", configuredGrants: [{ path: "/safe/path with spaces", access: "ro" }],
     filesystemGrants: [{ path: "/safe/path with spaces", access: "ro" }] };
@@ -1119,6 +1173,7 @@ test("user commands publish immediate off warnings, retain indicators on reload,
   first.ctx.ui.notify = (...args) => notifications.push(args);
   first.pi.sendMessage = (message, options) => messages.push([message, options]);
   await first.emit("session_start", { reason: "startup" });
+  await first.emit("input");
   const command = first.commands.get("sandbox");
   await command.handler("off", first.ctx);
   assert.equal(first.control.getMode().mode, "off");
@@ -1139,6 +1194,7 @@ test("user commands publish immediate off warnings, retain indicators on reload,
   next.ctx.ui.notify = (...args) => notifications.push(args);
   next.pi.sendMessage = (message) => messages.push([message]);
   await next.emit("session_start", { reason: "reload" });
+  await next.emit("input");
   assert.match(next.status.at(-1)[1], /sandbox: off — host access/);
   next.control.setPolicyVerifier(async () => { throw new Error("policy unavailable"); });
   await next.commands.get("sandbox").handler("on", next.ctx);
@@ -1155,6 +1211,7 @@ test("user commands publish immediate off warnings, retain indicators on reload,
 test("registered no-UI commands publish read-only status and errors without mutation", async (t) => {
   const harness = createHarness(t);
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   harness.ctx.hasUI = false;
   harness.ctx.mode = "print";
   const messages = [];
@@ -1185,8 +1242,12 @@ test("real MCP manager routes independent servers, hides configured tools and en
     three: { command: "/fixture/three" },
   } });
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   await harness.emit("before_agent_start");
+  for (let i = 0; i < 100 && harness.channels.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(harness.channels.length, 2);
+  // Approval is independent of the first prompt; newly approved tools arrive dynamically.
+  for (let i = 0; i < 100 && !harness.definitions.has("mcp__two__find_symbol"); i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.ok(harness.active().includes("read"));
   assert.ok(!harness.active().includes("codemode"));
   assert.equal(harness.definitions.has("mcp__two__get_symbols_overview"), false);
@@ -1203,6 +1264,7 @@ for (const options of [{ mcpApprove: false }, { projectTrusted: false }, { malfo
   test(`real manager starts no unapproved process: ${JSON.stringify(options)}`, async (t) => {
     const harness = createHarness(t, { projectMcp: { fixture: { command: "/fixture/server" } }, ...options });
     await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
     await harness.emit("before_agent_start");
     assert.equal(harness.channels.length, 0);
     assert.ok(harness.active().includes("read"));
@@ -1219,6 +1281,7 @@ test("canonical MCP inventory remains admitted across sandbox mode transitions",
   });
   harness.env.PI_SRT_ROUTING_HOST_TOOLS = "mcp_list";
   await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
   assert.ok(harness.active().includes("mcp_list"));
   for (const mode of ["on", "off", "on"]) {
     await harness.control.setMode(mode, harness.ctx);
@@ -1252,8 +1315,10 @@ for (const scope of ["project", "user"]) for (const count of [1, 2]) test(`actua
   const projectMcp = Object.fromEntries(Array.from({ length: count }, (_, i) => [`local${i}`, { url: `http://127.0.0.1:${server.address().port}/mcp/${i}`, toolExposure: { hidden: "hidden" } }]));
   const configuration = scope === "user" ? { userMcp: projectMcp, projectTrusted: false, mcpApprove: false } : { projectMcp };
   const harness = createHarness(t, configuration);
-  await harness.emit("session_start", { reason: "startup" }); await harness.emit("before_agent_start");
+  await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input"); await harness.emit("before_agent_start");
   for (let i = 0; i < count; i++) {
+    for (let attempt = 0; attempt < 100 && !harness.definitions.has(`mcp__local${i}__echo`); attempt++) await new Promise(resolve => setTimeout(resolve, 5));
     const result = await harness.runTool(`mcp__local${i}__echo`);
     assert.equal(result.isError, false, JSON.stringify(result));
     assert.match(JSON.stringify(result), /http-fixture-ok/);
@@ -1271,6 +1336,7 @@ for (const scope of ["project", "user"]) for (const count of [1, 2]) test(`actua
     const replacement = createHarness(t, configuration);
     await replacement.emit("session_start", { reason });
     await replacement.emit("before_agent_start");
+    for (let attempt = 0; attempt < 100 && !replacement.definitions.has("mcp__local0__echo"); attempt++) await new Promise(resolve => setTimeout(resolve, 5));
     const result = await replacement.runTool("mcp__local0__echo");
     assert.equal(result.isError, false, JSON.stringify(result));
     assert.match(JSON.stringify(result), /http-fixture-ok/);
@@ -1282,7 +1348,8 @@ for (const scope of ["project", "user"]) for (const count of [1, 2]) test(`actua
 for (const options of [{ projectTrusted: false, mcpApprove: false }, { malformedApproval: true }]) {
   test(`real manager connects unapproved user stdio independently: ${JSON.stringify(options)}`, async (t) => {
     const harness = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } }, ...options });
-    await harness.emit("session_start", { reason: "startup" }); await harness.emit("before_agent_start");
+    await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input"); await harness.emit("before_agent_start");
     assert.equal(harness.channels.length, 1);
     assert.equal((await harness.runTool("mcp__personal__find_symbol")).isError, false);
     await harness.control.setMode("off", harness.ctx);
@@ -1297,7 +1364,8 @@ for (const options of [{ projectTrusted: false, mcpApprove: false }, { malformed
 
 test("explicit reconnect refreshes changed user definitions without replaying calls", async (t) => {
   const harness = createHarness(t, { userMcp: { personal: { command: "/fixture/old" } }, projectTrusted: false, mcpApprove: false });
-  await harness.emit("session_start", { reason: "startup" }); await harness.emit("before_agent_start");
+  await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input"); await harness.emit("before_agent_start");
   await harness.runTool("mcp__personal__find_symbol");
   fs.writeFileSync(harness.userFile, JSON.stringify({ mcpServers: { personal: { command: "/fixture/new" } } }));
   await harness.commands.get("mcp").handler("reconnect personal", harness.ctx);
@@ -1307,4 +1375,151 @@ test("explicit reconnect refreshes changed user definitions without replaying ca
   assert.equal(harness.mcpExecutions.length, 1);
   assert.equal((await harness.runTool("mcp__personal__find_symbol")).isError, false);
   await harness.emit("session_shutdown", { reason: "quit" });
+});
+
+
+test("idle interactive session prepares controller and MCP in the background", async (t) => {
+  const harness = createHarness(t, { userMcp: { local: { command: "/usr/bin/fixture" } } });
+  await harness.emit("session_start", { reason: "startup" });
+  assert.equal(harness.connectCalls.length, 0, "startup hook yields before initialization");
+  for (let i = 0; i < 100 && !harness.channels.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(harness.connectCalls.length, 1);
+  assert.equal(harness.channels.length, 1);
+  await harness.emit("session_shutdown", { reason: "quit" });
+});
+
+test("concurrent first demand shares readiness and retains it for later submissions", async (t) => {
+  const harness = createHarness(t);
+  await harness.emit("session_start", { reason: "startup" });
+  assert.equal(harness.connectCalls.length, 0);
+  await Promise.all([harness.emit("input"), harness.emit("before_agent_start")]);
+  await harness.emit("input");
+  assert.equal(harness.connectCalls.length, 1);
+  await harness.emit("session_shutdown", { reason: "quit" });
+});
+
+test("a child cannot claim cold root authority", async (t) => {
+  const h = createHarness(t);
+  delete h.env.PI_SRT_ROUTING_LEASE;
+  h.env.PI_SRT_ROUTING_COLD_ROOT_PID = String(process.pid + 1);
+  await h.emit("session_start", { reason: "startup" });
+  assert.equal((await h.emit("input")).action, "handled");
+  assert.equal(h.connectCalls.length, 0);
+  assert.deepEqual(h.active(), []);
+});
+
+
+test("cold root startup keeps event loop responsive and demand joins trusted bootstrap", async (t) => {
+  let bootstraps = 0, acquisitions = 0;
+  let releaseBootstrap;
+  const pending = new Promise(resolve => { releaseBootstrap = resolve; });
+  const h = createHarness(t, { root: true,
+    bootstrap: async () => { bootstraps++; await pending; return descriptor; },
+    acquire: async ({ startup }) => { acquisitions++; return { client: h.client, leaseToken: HEX_A,
+      manifest: { socketPath: startup.socketPath }, status: await h.client.status() }; },
+  });
+  const descriptor = JSON.parse(Buffer.from(h.env.PI_SRT_ROUTING_STARTUP_DESCRIPTOR, "base64"));
+  delete h.env.PI_SRT_ROUTING_STARTUP_DESCRIPTOR;
+  h.env.PI_SRT_ROUTING_COLD_ROOT_PID = String(process.pid);
+  await h.emit("session_start", { reason: "startup" });
+  assert.equal(bootstraps, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(bootstraps, 1); assert.equal(acquisitions, 0);
+  const input = h.emit("input"), bash = h.emit("user_bash", { command: "pwd" });
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(bootstraps, 1);
+  releaseBootstrap();
+  assert.equal((await input).action, "continue"); assert.ok((await bash).operations);
+  await h.emit("input"); assert.equal(acquisitions, 1);
+  await h.emit("session_shutdown", { reason: "quit" });
+  assert.equal(h.client.releaseCalls, 1);
+});
+
+test("pending project approval does not hold eligible user startup or core execution", async (t) => {
+ const h = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } }, projectMcp: { project: { command: "/fixture/project" } } });
+ let cancel;
+ h.ctx.ui.confirm = (_title, _message, { signal }) => new Promise(resolve => {
+  cancel = () => resolve(false);
+  signal.addEventListener("abort", cancel, { once: true });
+ });
+ await h.emit("session_start", { reason: "startup" });
+ for (let i = 0; i < 100 && !h.definitions.has("mcp__personal__find_symbol"); i++) await new Promise(resolve => setTimeout(resolve, 5));
+ assert.equal(h.channels.length, 1);
+ assert.equal(h.channels[0].argv[0], "/fixture/personal");
+ assert.equal((await h.emit("input")).action, "continue");
+ await h.emit("before_agent_start");
+ assert.ok(h.active().includes("read"));
+ assert.equal(h.definitions.has("mcp__project__find_symbol"), false);
+ await h.emit("session_shutdown", { reason: "quit" });
+ assert.equal(h.channels[0].closed, true);
+ assert.equal(typeof cancel, "function");
+});
+
+test("quit before the scheduled callbacks starts no services", async t => {
+ const h = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } } });
+ await h.emit("session_start", { reason: "startup" });
+ await h.emit("session_shutdown", { reason: "quit" });
+ await new Promise(resolve => setImmediate(resolve));
+ assert.equal(h.connectCalls.length, 0);
+ assert.equal(h.channels.length, 0);
+});
+
+test("many-tool startup and authority refresh never do synchronous filesystem work on the UI thread", async t => {
+ const count = 200;
+ const h = createHarness(t, { asyncApproval: true, userMcp: { personal: { command: "/fixture/personal" } }, offerings: Array.from({ length: count }, (_, i) => `inspect_${i}`) });
+ await h.emit("session_start", { reason: "startup" });
+ // The fixture and installed module imports are already loaded. Real filesystem
+ // admission now runs in the authority worker, not behind a deferred callback.
+ const sync = ["realpathSync", "readFileSync", "openSync", "statSync", "lstatSync"];
+ const originals = new Map(sync.map(name => [name, fs[name]]));
+ const calls = [];
+ for (const name of sync) fs[name] = (...args) => { calls.push({ name, stack: new Error().stack }); return originals.get(name)(...args); };
+ let ticks = 0, maximumGap = 0, last = performance.now();
+ const probe = setInterval(() => { const now = performance.now(); maximumGap = Math.max(maximumGap, now - last); last = now; ticks++; }, 2);
+ try {
+  for (let i = 0; i < 300 && !h.definitions.has(`mcp__personal__inspect_${count - 1}`); i++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.ok(h.definitions.has(`mcp__personal__inspect_${count - 1}`));
+  await h.emit("input"); await h.emit("before_agent_start");
+  await h.runTool("mcp__personal__inspect_0");
+  assert.deepEqual(calls.filter(call => /workspace-approval|host-adapters|filesystem-grants|serena-profile/.test(call.stack)), [], "deferred startup/declaration/execution must not hide sync filesystem work");
+
+  assert.ok(ticks > 5);
+  assert.ok(maximumGap < 50, `UI heartbeat stalled ${maximumGap.toFixed(1)}ms during real many-tool initialization`);
+  console.log(`200-tool actual authority startup: ${ticks} input probes, max gap ${maximumGap.toFixed(1)}ms`);
+ } finally {
+  clearInterval(probe);
+  for (const [name, original] of originals) fs[name] = original;
+  await h.emit("session_shutdown", { reason: "quit" });
+ }
+});
+
+for (const reason of ["startup", "reload", "resume", "new", "fork"]) test(`pre-readiness composition is pending, not invalid (${reason})`, async t => {
+ const h = createHarness(t);
+ const payload = {};
+ h.pi.events.emit(extensionModule.SANDBOX_VERIFY_TOOLS_EVENT, payload);
+ assert.equal(payload.error, undefined, "empty provenance cache must not produce spoofing errors");
+ assert.ok(payload.pending, "verification explicitly reports preparation pending");
+ assert.deepEqual(h.active(), [], "pending composition must not admit tools");
+ await h.emit("session_start", { reason });
+ await h.emit("input");
+ assert.ok(h.active().includes("read"));
+ h.sourceByName.set("read", { path: "/tmp/spoof.ts", source: "auto", scope: "user", origin: "top-level", baseDir: AGENT_DIR });
+ const invalid = {};
+ h.pi.events.emit(extensionModule.SANDBOX_VERIFY_TOOLS_EVENT, invalid);
+ assert.match(invalid.error, /read.*trusted/);
+ await h.emit("session_shutdown", { reason: "quit" });
+});
+
+for (const reason of ["startup", "resume", "reload"]) test(`normal presentation composition before routing startup (${reason})`, async t => {
+ const plan = await jiti.import(new URL("../plan-mode/index.ts", import.meta.url).pathname);
+ const h = createHarness(t, { reverseStartup: true });
+ Object.assign(h.pi, { registerFlag() {}, getFlag: () => false, registerEntryRenderer() {}, registerShortcut() {}, appendEntry() {} });
+ Object.assign(h.ctx.sessionManager, { getBranch: () => [], getSessionFile: () => undefined });
+ h.ctx.ui.setWidget = () => {};
+ plan.default(h.pi);
+ await h.emit("session_start", { reason });
+ assert.equal(h.shutdownCalls(), 0);
+ await h.emit("input");
+ assert.ok(h.active().includes("read"));
+ await h.emit("session_shutdown", { reason: "quit" });
 });

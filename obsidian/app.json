@@ -7,9 +7,6 @@
     "downscalePercent": 100
   },
   "showLineNumber": false,
-  "newFileLocation": "root",
-  "attachmentFolderPath": "./Attachments",
-  "tabSize": 2,
-  "useTab": false,
-  "readableLineLength": false
+  "newFileLocation": "current",
+  "attachmentFolderPath": "./Attachments"
 }

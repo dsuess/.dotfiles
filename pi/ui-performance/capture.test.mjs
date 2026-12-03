@@ -23,7 +23,7 @@ test("actual pre-prompt hooks: fixed small fixture, consecutive prompts and tran
  const h = await captureHarness(root);
  let start = performance.now();
  await h.submit();
- console.log(`cold pre-prompt: ${(performance.now() - start).toFixed(1)}ms (discovery excluded)`);
+ console.log(`cold pre-prompt: ${(performance.now() - start).toFixed(1)}ms (includes first-demand discovery)`);
  h.commands.length = 0;
  start = performance.now();
  await Promise.all([h.submit(), h.submit(), h.submit()]);

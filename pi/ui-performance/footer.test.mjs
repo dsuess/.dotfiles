@@ -52,3 +52,32 @@ test("large-history redraws use cached state; lifecycle boundaries refresh final
  assert.match(h.footer.render(20).join(), /sandbox: off/);
  h.footer.dispose();
 });
+
+test("sandbox health and preparation remain independent, including narrow off mode", async () => {
+ const h = footerHarness();
+ await h.fire("session_start");
+ const update = h.bus.get("pi:preparation");
+ h.bus.get(SANDBOX_LIFECYCLE_EVENT)({ health: "healthy", mode: "on" });
+ for (const state of ["connecting", "approval", "unavailable", "connected"]) {
+  update({ owner: "mcp", state });
+  assert.match(h.footer.render(160).join(), new RegExp(`mcp: ${state}`));
+ }
+ for (const state of ["waiting", "checkpoint", "model handoff"]) {
+  update({ owner: "prompt", state });
+  assert.match(h.footer.render(160).join(), new RegExp(`prompt: ${state}`));
+ }
+ update({ owner: "prompt", state: null });
+ h.bus.get(SANDBOX_LIFECYCLE_EVENT)({ health: "healthy", mode: "off" });
+ update({ owner: "mcp", state: "connecting" });
+ assert.match(h.footer.render(20)[0], /sandbox: off/);
+ assert.match(h.footer.render(20)[1], /mcp: connecting/);
+ const counts = h.counts;
+ for (let i = 0; i < 200; i++) h.footer.render(80);
+ assert.deepEqual(h.counts, counts);
+ update({ owner: "mcp", state: null }); update({ owner: "prompt", state: null });
+ assert.equal(h.footer.render(80).length, 1);
+ await h.fire("session_shutdown");
+ update({ owner: "mcp", state: "connecting" });
+ assert.equal(h.footer.render(80).length, 1);
+ h.footer.dispose();
+});

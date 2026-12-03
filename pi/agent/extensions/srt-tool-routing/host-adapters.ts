@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,8 +44,9 @@ export const HOST_ADAPTER_NAMES = Object.freeze([
   "session_history",
 ] as const);
 
-interface ProvenanceCache {
+export interface ProvenanceCache {
   canonicalPaths: Map<string, string | null>;
+  cacheOnly?: boolean;
 }
 
 function createProvenanceCache(): ProvenanceCache {
@@ -53,6 +55,7 @@ function createProvenanceCache(): ProvenanceCache {
 
 function canonical(candidate: string, cache?: ProvenanceCache): string | null {
   if (cache?.canonicalPaths.has(candidate)) return cache.canonicalPaths.get(candidate) ?? null;
+  if (cache?.cacheOnly) return null;
   let resolved: string | null;
   try {
     resolved = fs.realpathSync(candidate);
@@ -122,7 +125,7 @@ export function isHostAdapter(
 
 export function isSrtToolRoutingReplacement(
   tool: ConfiguredToolInfo,
-  options: { extensionPath?: string; agentDir?: string } = {},
+  options: { extensionPath?: string; agentDir?: string; provenance?: ProvenanceCache } = {},
   cache?: ProvenanceCache,
 ): boolean {
   if (!SRT_ROUTING_BUILTIN_NAMES.includes(tool.name as (typeof SRT_ROUTING_BUILTIN_NAMES)[number])) {
@@ -134,9 +137,10 @@ export function isSrtToolRoutingReplacement(
 /** Provenance only: routed MCP still requires separate live-session authority. */
 export function isRoutingExtensionSource(
   sourceInfo: ToolSourceInfo,
-  options: { extensionPath?: string; agentDir?: string } = {},
+  options: { extensionPath?: string; agentDir?: string; provenance?: ProvenanceCache } = {},
   cache?: ProvenanceCache,
 ): boolean {
+  cache ??= options.provenance;
   const expectedPath = options.extensionPath ?? SRT_ROUTING_EXTENSION_PATH;
   const expectedAgentDir = path.resolve(options.agentDir ?? agentDirectory());
   return (
@@ -161,10 +165,11 @@ export function verifyToolInventory(
     isRoutedMcp?: (tool: ConfiguredToolInfo) => boolean;
     extensionPath?: string;
     agentDir?: string;
+    provenance?: ProvenanceCache;
   } = {},
 ): InventoryVerification {
   const manifest = options.manifest ?? createHostAdapterManifest();
-  const cache = createProvenanceCache();
+  const cache = options.provenance ?? createProvenanceCache();
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const allowedNames = new Set<string>();
   const replacementErrors: string[] = [];
@@ -203,3 +208,15 @@ export const hostAdapterInternals = Object.freeze({
   canonical,
   canonicalMatches,
 });
+
+/** Resolve filesystem provenance outside synchronous declaration callbacks. */
+export async function prepareToolProvenance(tools: ConfiguredToolInfo[], options: { extensionPath?: string; agentDir?: string } = {}): Promise<ProvenanceCache> {
+  const paths = new Set([options.extensionPath ?? SRT_ROUTING_EXTENSION_PATH, path.resolve(options.agentDir ?? agentDirectory())]);
+  for (const tool of tools) {
+    if (!SRT_ROUTING_BUILTIN_NAMES.includes(tool.name as (typeof SRT_ROUTING_BUILTIN_NAMES)[number]) && !tool.name.startsWith("mcp__")) continue;
+    paths.add(tool.sourceInfo.path); paths.add(tool.sourceInfo.baseDir ?? "");
+  }
+  const canonicalPaths = new Map<string, string | null>();
+  await Promise.all([...paths].map(async candidate => { try { canonicalPaths.set(candidate, await realpath(candidate)); } catch { canonicalPaths.set(candidate, null); } }));
+  return { canonicalPaths, cacheOnly: true };
+}

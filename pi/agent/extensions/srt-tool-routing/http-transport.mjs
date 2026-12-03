@@ -21,11 +21,11 @@ export class ApprovedHttpTransport {
     this.emit(this.errors, cause instanceof Error ? cause : new Error(String(cause)));
     void this.close();
   }
-  assertAuthority() {
+  async assertAuthority() {
     if (this.closed || this.abort.signal.aborted) throw new Error("Routed HTTP authority is retired");
-    const launch = this.validate();
+    const launch = await this.validate();
     if (canonicalLocalUrl(launch.url) !== this.url) throw new Error("Routed HTTP endpoint changed");
-    if (!this.channel || this.channel.policyGeneration !== this.client.policyGeneration) throw new Error("Routed HTTP policy generation retired");
+    if (this.closed || !this.channel || this.channel.policyGeneration !== this.client.policyGeneration) throw new Error("Routed HTTP policy generation retired");
   }
   async start() {
     if (this.connecting || this.closed) throw new Error("Routed HTTP transport already started or retired");
@@ -40,16 +40,16 @@ export class ApprovedHttpTransport {
         if (signal.aborted) stop();
       });
       if (this.closed) throw new Error("Routed HTTP retired during readiness");
-      this.url = canonicalLocalUrl(this.validate().url);
+      this.url = canonicalLocalUrl((await this.validate()).url);
       this.channel = { policyGeneration: this.client.policyGeneration };
-      this.assertAuthority();
+      await this.assertAuthority();
       this.unsubscribe = this.client.onTerminal?.(() => this.fail(new Error("Routed HTTP controller lost")));
       this.inner = await this.createHttpTransport({ url: this.url, fetch: (input, init) => this.authorizedFetch(input, init),
         maxMessageBytes: routedTransportLimits.maxMessageBytes, reconnect: { maxRetries: 0 } });
       if (this.closed) { await this.inner.close(); throw new Error("Routed HTTP retired during transport creation"); }
-      this.inner.onMessage((message) => {
+      this.inner.onMessage(async (message) => {
         try {
-          this.assertAuthority();
+          await this.assertAuthority();
           if (!message || message.jsonrpc !== "2.0" || Buffer.byteLength(JSON.stringify(message)) > routedTransportLimits.maxMessageBytes) throw new Error("Invalid routed HTTP message");
           if (Object.hasOwn(message, "id") && ("result" in message || "error" in message)) {
             this.cancellations.get(message.id)?.();
@@ -63,7 +63,11 @@ export class ApprovedHttpTransport {
       await this.inner.start();
       if (this.closed) { await this.inner.close(); throw new Error("Routed HTTP retired during start"); }
       // Approval changes and policy replacement must also stop idle streams.
-      this.monitor = setInterval(() => { try { this.assertAuthority(); } catch (error) { this.fail(error); } }, 50);
+      this.monitor = setInterval(() => {
+        if (this.checkingAuthority) return;
+        this.checkingAuthority = true;
+        void this.assertAuthority().catch(error => this.fail(error)).finally(() => { this.checkingAuthority = false; });
+      }, 50);
       this.monitor.unref?.();
     })();
     try { await this.connecting; } catch (error) { this.fail(error); throw error; }
@@ -72,10 +76,10 @@ export class ApprovedHttpTransport {
   async authorizedFetch(input, init = {}) {
     const cleanup = init.method === "DELETE";
     if (canonicalLocalUrl(String(input)) !== this.url) throw new Error("Routed HTTP dispatch endpoint mismatch");
-    if (!cleanup) this.assertAuthority();
+    if (!cleanup) await this.assertAuthority();
     else {
       // Cleanup may reach only the original, still-approved endpoint; no recovery.
-      try { if (canonicalLocalUrl(this.validate().url) !== this.url) throw new Error("changed"); }
+      try { if (canonicalLocalUrl((await this.validate()).url) !== this.url) throw new Error("changed"); }
       catch { return new Response(null, { status: 204 }); }
     }
     const headers = new Headers(init.headers);
@@ -83,7 +87,7 @@ export class ApprovedHttpTransport {
     if (init.body && Buffer.byteLength(String(init.body)) > routedTransportLimits.maxMessageBytes) throw new Error("Routed HTTP request exceeds message limit");
     const signal = AbortSignal.any([...(cleanup ? [] : [this.abort.signal]), ...(init.signal ? [init.signal] : []), AbortSignal.timeout(cleanup ? 1_000 : this.timeoutMs)]);
     const response = await this.fetch(input, { ...init, headers, redirect: "error", signal });
-    if (!cleanup) this.assertAuthority();
+    if (!cleanup) await this.assertAuthority();
     if (!response.body) return response;
     const reader = response.body.getReader();
     let bytes = 0, cancelled = false;
@@ -91,10 +95,10 @@ export class ApprovedHttpTransport {
     const body = new ReadableStream({
       pull: async (controller) => {
         try {
-          if (!cleanup) this.assertAuthority();
+          if (!cleanup) await this.assertAuthority();
           const { done, value } = await reader.read();
           if (cancelled) return;
-          if (!cleanup) this.assertAuthority();
+          if (!cleanup) await this.assertAuthority();
           if (done) { controller.close(); return; }
           bytes += value.byteLength;
           // SSE's per-event bound is enforced by upstream, JSON/error bodies here.
@@ -108,7 +112,7 @@ export class ApprovedHttpTransport {
   }
   async send(message, { signal } = {}) {
     try {
-      this.assertAuthority();
+      await this.assertAuthority();
       if (signal?.aborted) throw new Error("Routed HTTP request cancelled");
       // Caller cancellation retires the connection while a response is pending.
       const stop = () => this.fail(new Error("Routed HTTP request cancelled"));

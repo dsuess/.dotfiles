@@ -1,8 +1,14 @@
 {
   "version": 1,
   "filesystem": {
-    "readOnly": ["~/.agents"],
-    "readWrite": []
+    "readOnly": [
+      "~/.agents",
+      "~/.phab-helper.json",
+      "/Users/dsuess/.cache/polez-bin/"
+    ],
+    "readWrite": [
+      "~/src"
+    ]
   },
   "git": {}
 }

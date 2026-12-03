@@ -1,3 +1,4 @@
+import { PREPARATION_EVENT, preparationLabel } from "./srt-tool-routing/preparation.mjs";
 /**
  * Rich Statusbar Extension — Catppuccin Mocha Powerline
  *
@@ -143,6 +144,18 @@ const I = {
 // ── Extension ──────────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
+	const preparationStates = new Map<string, string>();
+	let preparationText = "";
+	let retired = false;
+	pi.events.on(PREPARATION_EVENT, ({ owner, state }: { owner: string; state: string | null }) => {
+		if (retired) return;
+		if (state) preparationStates.set(owner, state); else preparationStates.delete(owner);
+		const next = preparationLabel(preparationStates);
+		if (next === preparationText) return;
+		preparationText = next;
+		requestFooterRender?.();
+	});
+	pi.on("session_shutdown", () => { retired = true; preparationStates.clear(); preparationText = ""; });
 	let currentModelId: string | undefined;
 	let contextDisplay = selectContextDisplay(undefined);
 	let totalCost = 0;
@@ -188,6 +201,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
+		retired = false;
 		currentModelId = ctx.model?.id;
 		refresh(ctx);
 		ctx.ui.setFooter((tui, _theme, footerData) => {
@@ -257,10 +271,10 @@ export default function (pi: ExtensionAPI) {
 							: safeWidth >= visibleWidth("sandbox: off") ? "sandbox: off" : "off";
 						line = R + cf(P.red, label) + R + " " + line.replace(sandboxSegment, "");
 						if (safeWidth < visibleWidth(label) + markerSpace) {
-							return [truncateToWidth(line, safeWidth, "")];
+							return [truncateToWidth(line, safeWidth, ""), ...(preparationText ? [truncateToWidth(preparationText, safeWidth, "")] : [])];
 						}
 					}
-					return [planningActive ? composeWithRightMarker(line, marker, safeWidth) : truncateToWidth(line, safeWidth, "")];
+					return [planningActive ? composeWithRightMarker(line, marker, safeWidth) : truncateToWidth(line, safeWidth, ""), ...(preparationText ? [truncateToWidth(preparationText, safeWidth, "")] : [])];
 				},
 			};
 		});

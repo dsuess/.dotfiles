@@ -16,7 +16,7 @@
     ],
     "defaultMode": "auto"
   },
-  "model": "sonnet",
+  "model": "claude-opus-5-5[1m]",
   "hooks": {
     "PreToolUse": [
       {
@@ -88,7 +88,8 @@
       ]
     },
     "excludedCommands": [
-      "bazel"
+      "bazel",
+      "buzz-bot"
     ]
   },
   "effortLevel": "high",

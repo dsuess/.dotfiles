@@ -1,6 +1,6 @@
 export const SANDBOX_LIFECYCLE_EVENT = "srt-tool-routing:lifecycle";
 
-export type SandboxHealth = "starting" | "healthy" | "restarting" | "failed" | "stopped";
+export type SandboxHealth = "not initialized" | "starting" | "healthy" | "restarting" | "failed" | "stopped";
 
 export interface SandboxLifecycleEvent {
   health: SandboxHealth;

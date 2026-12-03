@@ -39,6 +39,7 @@ async function fixture(t, servers = { one: { command: "node" }, two: { command: 
     canDeclare: (_name, reviewed) => !planning || reviewed,
     onToolsChanged: () => { changes++; },
   });
+  await integration.ensureConnected(ctx);
   const loaded = options.loadConfig(ctx);
   const connect = async (name) => { const entry = loaded.servers.find((entry) => entry.name === name); const transport = options.createTransport(entry, ctx.cwd, entry.config.url ? { token() { throw new Error("OAuth must not run"); } } : undefined); await transport.start(); return transport; };
   t.after(() => integration.close());
@@ -75,7 +76,7 @@ test("definition identity, live generation and per-server retirement bind author
   assert.equal(f.definitions.get(definition.name).exposure, "hidden");
   assert.equal(f.definitions.get("mcp__two__inspect").exposure, "direct");
   await assert.rejects(definition.execute(), /retired/); assert.equal(calls, 1);
-  f.client.policyGeneration = "b".repeat(64); f.integration.validateCurrent();
+  f.client.policyGeneration = "b".repeat(64); await f.integration.validateCurrent();
   assert.equal(f.definitions.get("mcp__two__inspect").exposure, "hidden");
 });
 

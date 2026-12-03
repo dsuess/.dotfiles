@@ -4,6 +4,48 @@ Pi, its UI, provider authentication, and known non-core adapters run on the host
 
 `/sandbox off` selects host execution for core tools and user Bash in the current conversation. Routed MCP tools remain under SRT. `pi --yolo` remains the explicit host-native launch path. Normal launches never silently fall back to host execution.
 
+## Asynchronous startup preparation
+
+Session startup schedules sandbox readiness, MCP preparation, and Git repository
+discovery after yielding to the interactive UI. Startup handlers do not await
+these services. The foreground launcher still performs no controller preflight;
+expensive bootstrap work stays in the asynchronous trusted helper process.
+Native core tools remain disabled until validated readiness. Typed, RPC, headless,
+and programmatic submissions and user Bash join the same single-flight readiness.
+Children attach using inherited capabilities, never cold-root PID authority.
+Immediate quit cancels scheduled work; replacement retires late results.
+Print-mode leading `!` still executes routed Bash without a model. Informational,
+`--yolo`, and leading MCP CLI behavior is unchanged. Read-only status does not
+start additional work, but startup preparation may already be running.
+
+Eligible user and saved-approved project MCP servers connect independently of
+unapproved project definitions. Interactive project approval may appear after the
+UI is usable; cancellation grants nothing and does not hold core execution or
+independent user connections. Newly approved servers join through the upstream
+dynamic-registration boundary. Non-interactive clients use saved approvals only.
+The upstream direct-server first-request wait remains **10 seconds**, once per
+manager startup. Slow optional servers may continue connecting after provider
+entry and declare their tools later. No implicit approval or host fallback occurs.
+
+Only repository discovery is prewarmed. Each prompt captures current code before
+provider execution, including edits made after discovery. Tree navigation retains
+its safety capture and restore ordering. Outside Git or on capture failure,
+existing warnings apply and preparation settles rather than spinning forever.
+
+Sandbox color represents sandbox mode/health only. A separate cached footer row
+shows sandbox startup, MCP connection/approval/unavailability, Git discovery, and
+submission waiting/checkpoint/model-handoff phases. The red off-mode warning stays
+visible independently. MCP completion uses transport protocol evidence, including
+empty tool sets, not manager startup or UI text. Rendering does no service polling. Filesystem-backed MCP authority and saved-grant
+validation run in session workers, not on the TUI thread. Declaration hooks use
+cached snapshots; execution awaits fresh asynchronous validation. Scheduling a
+callback alone does not make synchronous work non-blocking.
+
+Background preparation overlaps typing; it cannot eliminate checkpoint or provider
+latency. See `../ui-performance/README.md` for deterministic phase measurements and
+outstanding host-terminal verification. Extension startup is not first-render
+proof, and sandbox green is not whole-session readiness.
+
 ## Security contract
 
 Sandbox filesystem, environment, and Docker restrictions apply while sandboxing is on. Core routing provenance and runtime integrity checks remain mandatory in both modes. The trusted controller remains sandbox-only, even when one client selects host execution.
@@ -71,7 +113,7 @@ Current-session project trust permits the host to read the current folder's `.pi
 A trusted project launch entry replaces a same-name user definition. An entry containing only `enabled`, `exposure`, or `toolExposure` overlays the user definition. Enabled replacements and overlays are project-controlled and require workspace approval. Disabled overrides suppress user servers; invalid or unapproved overrides never fall back to user authority. Names that normalize identically within a file are rejected.
 Neither scope adds filesystem grants or changes sandbox mode.
 
-At interactive startup, a built-in dialog offers approval for eligible project-controlled servers without matching saved approval.
+During asynchronous interactive startup or an explicit approval action, a built-in dialog offers approval for eligible project-controlled servers without matching saved approval.
 The dialog shows the canonical folder, server names, executables, argument counts, working directories, and environment variable names. For HTTP, it shows the endpoint and host authority boundary.
 It omits argument and environment values because these values can contain secrets.
 Rejection or cancellation saves nothing and starts no unapproved server. Matching approved servers can still connect.
@@ -206,13 +248,13 @@ Run `npm --prefix pi/sandbox run test:native` to check the native SRT boundary.
 The script requires an interactive terminal, provider credentials for print runs, and controller access. It never adds global definitions.
 
 Implementation-session checks: the actual extension and upstream manager pass local one-then-two fixture tests, including replacement and revocation.
-The real launcher stops before startup with `EPERM` on controller runtime-directory `chmod` under the inherited OS sandbox.
+Before asynchronous bootstrap, the real launcher stopped before startup with `EPERM` on controller runtime-directory `chmod` under the inherited OS sandbox.
 The sandbox suite also stops on missing local Pi dependencies, denied native sockets, and unavailable Docker Sandbox checks.
 The full gate stops at the RTK test's missing local Pi dependency before native checks. These are not successful native acceptance runs.
 
 ## MCP CLI commands
 
-The launcher forwards a leading `mcp` command to installed Pi before session controller checks. It does not add `--no-builtin-tools`. Upstream MCP CLI commands do not load extensions. Ordinary session startup still requires the controller and fails closed.
+The launcher forwards a leading `mcp` command to installed Pi before session controller checks. It does not add `--no-builtin-tools`. Upstream MCP CLI commands do not load extensions. Ordinary session execution still requires validated controller readiness and fails closed before provider or tool execution.
 
 This dispatch preserves the caller's HOME, working directory, arguments, and exit status. It does not remove existing OS sandbox restrictions or grant host access. Explicit `--yolo` behavior remains unchanged.
 

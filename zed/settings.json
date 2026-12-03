@@ -22,7 +22,17 @@
       "projects": [
         {
           "paths": [
+            "/home/dsuess/src/pc-ml/faster-aerometrex-dataloader"
+          ]
+        },
+        {
+          "paths": [
             "/home/dsuess/src/pc-ml/optimize-linear-probing"
+          ]
+        },
+        {
+          "paths": [
+            "/home/dsuess/src/pc-ml/ptv3-deployment"
           ]
         }
       ]

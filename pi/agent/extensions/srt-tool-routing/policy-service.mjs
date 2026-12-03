@@ -48,7 +48,7 @@ export function createClientPolicyService({ client, configuration, control, publ
   async function status() {
     const controller = await client.status();
     let saved = null, savedError = null;
-    try { saved = configuration.read(); } catch (failure) { savedError = failure.message; }
+    try { saved = await configuration.read(); } catch (failure) { savedError = failure.message; }
     return { ...controller, savedRevision: saved?.revision ?? null, effectiveRevision: effective?.revision ?? null,
       refreshNeeded: Boolean(blockedReason || savedError || saved?.revision !== effective?.revision),
       savedError, blockedReason, configPath: saved?.configPath ?? effective?.configPath ?? controller.configPath,
@@ -58,8 +58,8 @@ export function createClientPolicyService({ client, configuration, control, publ
   async function change(change, ctx) {
     return control.atIdle(ctx, async () => {
       if (blockedReason) throw new Error(blockedReason);
-      const saved = configuration.read();
-      const candidate = configuration.prepare(change, saved);
+      const saved = await configuration.read();
+      const candidate = await configuration.prepare(change, saved);
       // Controller composition and alias validation must succeed before saving.
       const prepared = await client.preparePolicy(candidate);
       const committed = await configuration.commit(candidate);
@@ -79,7 +79,7 @@ export function createClientPolicyService({ client, configuration, control, publ
   async function reloadGrants(ctx) {
     return control.atIdle(ctx, async () => {
       try {
-        const saved = configuration.read();
+        const saved = await configuration.read();
         const prepared = await client.preparePolicy(saved);
         await activate(saved, prepared);
         blockedReason = null;

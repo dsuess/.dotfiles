@@ -47,3 +47,69 @@ The suite runs only through explicit test commands.
 `check:ui`, `check:deterministic`, and `check` include these tests.
 Pi sessions do not watch source saves or run the suite in the background.
 Configuration deployment does not install a Git hook for these tests.
+
+## Asynchronous startup services and measured phases
+
+Startup schedules sandbox preparation, MCP configuration/connections and Git
+repository discovery after yielding. Demand joins existing single-flight work.
+Eligible user/saved-approved connections do not wait behind project approval.
+The upstream 10-second first-prompt direct-server bound is retained, not reset by
+approval completion. Shortened 40ms tests with 15/100ms local connections verify
+both immediate and prepared first-request declarations against installed Pi.
+
+Prewarm discovery only: fresh per-prompt capture remains mandatory. An installed
+InteractiveMode fixture observes actual synchronized terminal output before
+service initialization, accepts text through real editor input, and checks further
+renders while discovery is held pending. Its terminal device and provider are fake.
+Files edited after discovery are verified in the submitted checkpoint.
+
+Measured locally (small repository; timings vary by run):
+- Immediate Return during pending discovery: **412ms** Return-to-provider, including
+  remaining discovery and **250ms** fresh capture-to-provider work.
+- Return after discovery: **254ms** Return-to-provider, almost entirely capture.
+- Separate interactive fake-provider response: **41ms**, configured 40ms.
+- Installed-session fixture: **286ms** first preparation, **316ms** repeated,
+  separate **120ms** injected provider response.
+- Footer: about **5ms** per 200 redraws, zero scans/projections.
+
+Budgets and fixture sizes are unchanged. Warm checkpoint variability remains.
+Background preparation overlaps typing; it does not eliminate capture or provider
+latency. Deferring every service until Return merely moved latency. Rendering/UI
+readiness, service readiness, and execution readiness are separate. The extension
+trace `extension_session_start` is not first-render evidence or whole-session
+readiness. Green sandbox health cannot conceal the separate preparation row.
+
+These are deterministic installed-runtime tests, **not physical-terminal or actual
+launcher/native-routing acceptance**. Full `npm --prefix pi run check`, native
+routing, real-launch/replacement checks, and physical-key responsiveness must run
+from an ordinary host terminal. The original intermittent first-message stall is
+not established as resolved until those checks identify/confirm its phase. Do not
+run installation here; deploy new Stow resources with `./install.sh config` in that
+host terminal if needed.
+
+Herdr startup reporting is best-effort and non-blocking, retaining 500ms/1500ms retry
+budgets and session/sequence metadata. `agent/extensions/herdr-agent-state.ts` is
+integration-generated: Herdr updates may overwrite the local patch. Preserve or
+reapply its non-blocking startup and retirement checks after regeneration.
+
+## UI-thread correction
+
+A scheduled callback is not a background thread. The first version still reread
+MCP approval/configuration files synchronously for every tool registration and
+full inventory pass, and sandbox status synchronously revalidated grant aliases.
+These are blocking paths even when called from `async` or `setImmediate`.
+
+Filesystem-backed MCP admission, live validation, reviewed Serena checks, and
+saved-grant status/edits now run in dedicated session workers. Declaration hooks
+use snapshots only; async execution gates still revalidate live authority. Tool
+registration bursts coalesce inventory refreshes. Provenance resolution, handshake
+writes and installed HTTP-transport location lookup use asynchronous filesystem IO.
+No permission or upstream first-request wait is removed to improve responsiveness.
+
+The interactive fixture now drives real editor keys during worker-backed admission
+and a 200-tool upstream registration burst. It checks every key, render progress,
+and maximum input-probe gaps, in addition to held discovery. Cold runs observed
+about **41ms** maximum probe gap; warm runs about **3ms**, under a 50ms responsiveness
+assertion. Cold upstream module loading/registration still runs in the installed
+UI runtime; these checks are not a promise of literally zero event-loop latency
+or proof that every physical-terminal hang is fixed.

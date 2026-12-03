@@ -92,6 +92,10 @@ test("/sandbox reports live controller state without settings or lifecycle mutat
   assert.equal(fs.existsSync(path.join(root, "settings.json")), false, "the fake controller has no settings file");
 
   await commands.get("sandbox").handler("status", ctx);
+  assert.equal(statusCalls, 0, "cold status must not initialize services");
+  assert.match(notifications.at(-1)[0], /Health: not initialized/);
+  for (const handler of handlers.get("input") ?? []) await handler({ text: "first demand" }, ctx);
+  await commands.get("sandbox").handler("status", ctx);
   assert.equal(statusCalls, 1, "the command reads only controller status");
   assert.deepEqual(mutations, []);
   let [message] = notifications.at(-1);

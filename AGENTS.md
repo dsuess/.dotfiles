@@ -26,6 +26,8 @@ Always commit a plan document in the same commit as the changes that implement i
 
 - Herdr workspace labels that derive from a pane CWD must use display-only metadata, not `workspace rename`, because a custom workspace name disables Herdr's automatic CWD label updates. Herdr does not emit `workspace.updated` for ordinary shell directory changes; report those from a shell `chpwd`/`precmd` hook and use lifecycle hooks for focus changes.
 
+- When replacing a CLI/TUI workflow action (e.g. a staged-execution dialog and its slash command) with a new one, remove the old surface outright. Do not add historical-record conversion, compatibility dialogs, or dual code paths unless the user explicitly asks for migration support; let unsupported historical records stop safely instead.
+
 - For stack reviews, only newly authored commit-message `LGTM` can approve. Imported feedback never determines a new verdict or enters an outgoing payload.
 
 - Missing external attribution does not by itself require user input. First inspect checked snapshot and location evidence for unique ownership.

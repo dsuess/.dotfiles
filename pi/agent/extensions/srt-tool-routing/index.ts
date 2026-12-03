@@ -1,18 +1,20 @@
 import { pathToFileURL } from "node:url";
 import { randomBytes } from "node:crypto";
-import fs from "node:fs";
+import { realpath, readFile, mkdir, writeFile, rename, rm, appendFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { getAgentDir, createMcpExtension, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createWorkspaceApproval } from "./workspace-approval.mjs";
+import { createAsyncWorkspaceApproval, createAsyncFilesystemConfiguration } from "./async-authority.mjs";
+import { preparation } from "./preparation.mjs";
 import { installReviewedMcp } from "./routed-mcp.mjs";
 import { SERENA_INSPECTION_TOOLS } from "./serena-profile.mjs";
 
-import { acquireControllerLease, ControllerClient, stopStartedController } from "../../../sandbox/client.mjs";
-import { createFilesystemConfigurationService } from "../../../sandbox/filesystem-configuration.mjs";
+import { beginControllerStartupAsync, acquireControllerLease, ControllerClient, stopStartedController } from "../../../sandbox/client.mjs";
 import { createClientPolicyService, takeReloadPolicy, retainReloadPolicy } from "./policy-service.mjs";
 import {
   createHostAdapterManifest,
+  prepareToolProvenance,
+  type ProvenanceCache,
   isSrtToolRoutingReplacement,
   isRoutingExtensionSource,
   isHostAdapter,
@@ -65,6 +67,7 @@ export const PLANNING_GUARD_QUERY_EVENT = "plan-mode:query-mutation-guard";
 
 interface SandboxEnvironment {
   PI_SRT_ROUTING?: string;
+  PI_SRT_ROUTING_COLD_ROOT_PID?: string;
   // Compatibility only for already-running extension tests; the launcher sets
   // PI_SRT_ROUTING and never this legacy activation bit.
   PI_SRT_ROUTING_SANDBOX?: string;
@@ -104,6 +107,7 @@ interface ExtensionDependencies {
     scope: { workspaceKey: string; canonicalWorkspaceRoot: string };
     manifest: { socketPath: string };
   }>;
+  bootstrap?: typeof beginControllerStartupAsync;
   auditOptions?: { extensionPath?: string; agentDir?: string };
   statusIntervalMs?: number;
   onControl?: (control: RoutingControl) => void;
@@ -114,10 +118,11 @@ interface ExtensionDependencies {
 export async function createInstalledHttpTransport(options: any, launcher = process.argv[1]) {
   // Pi aliases its own imports for extensions, but native import.meta.resolve
   // does not use those aliases. Resolve from the actual launched Pi package.
-  let directory = path.dirname(fs.realpathSync(launcher));
+  let directory = path.dirname(await realpath(launcher));
   while (true) {
     const manifest = path.join(directory, "package.json");
-    if (fs.existsSync(manifest) && JSON.parse(fs.readFileSync(manifest, "utf8")).name === "@earendil-works/pi-coding-agent") break;
+    try { if (JSON.parse(await readFile(manifest, "utf8")).name === "@earendil-works/pi-coding-agent") break; }
+    catch (error: any) { if (error.code !== "ENOENT") throw error; }
     const parent = path.dirname(directory);
     if (parent === directory) throw new Error("Cannot locate the running Pi package for its MCP transport");
     directory = parent;
@@ -178,17 +183,17 @@ export function parseRequestedHostTools(
   return [...new Set(requested)];
 }
 
-function writeHandshake(filePath: string | undefined, value: Record<string, unknown>): void {
+async function writeHandshake(filePath: string | undefined, value: Record<string, unknown>): Promise<void> {
   if (!filePath) return;
   const absolute = path.resolve(filePath);
   const directory = path.dirname(absolute);
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  await mkdir(directory, { recursive: true, mode: 0o700 });
   const temporary = path.join(directory, `.${path.basename(absolute)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   try {
-    fs.writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600, flag: "wx" });
-    fs.renameSync(temporary, absolute);
+    await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600, flag: "wx" });
+    await rename(temporary, absolute);
   } catch (error) {
-    fs.rmSync(temporary, { force: true });
+    await rm(temporary, { force: true });
     throw error;
   }
 }
@@ -207,7 +212,7 @@ function traceStartup(phase: string): void {
   const filePath = process.env.PI_SRT_ROUTING_STARTUP_TRACE_FILE;
   if (!filePath || !path.isAbsolute(filePath) || /[\t\r\n\0]/.test(filePath)) return;
   try {
-    fs.appendFileSync(filePath, `${JSON.stringify({ phase, at: Date.now() })}\n`, { mode: 0o600 });
+    void appendFile(filePath, `${JSON.stringify({ phase, at: Date.now() })}\n`, { mode: 0o600 }).catch(() => {});
   } catch {
     // Benchmark diagnostics must not affect routing readiness.
   }
@@ -231,6 +236,8 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     let statusTimer: NodeJS.Timeout | null = null;
     let lastContext: ExtensionContext | null = null;
     let readiness: Promise<void> | null = null;
+    let preparationTask: NodeJS.Immediate | null = null;
+    let declarationsTask: NodeJS.Immediate | null = null;
     let acquisitionAbort: AbortController | null = null;
     let fallbackNoticeVmId: string | null = null;
     let rootStartup: any = null;
@@ -241,6 +248,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     let sessionManager: object | undefined;
     let startupReady = false;
     let verifyEffectivePolicy: () => Promise<void> = async () => {};
+    let filesystemConfiguration: ReturnType<typeof createAsyncFilesystemConfiguration> | null = null;
     let policyService: ReturnType<typeof createClientPolicyService> | null = null;
     let retainedPolicy: any = undefined;
     let routedMcp: ReturnType<typeof installReviewedMcp> | null = null;
@@ -250,8 +258,14 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       pi.events.emit(PLANNING_GUARD_QUERY_EVENT, query);
       return query.active;
     };
+    let provenance: ProvenanceCache = { canonicalPaths: new Map(), cacheOnly: true };
+    let provenanceReady = false;
+    const refreshProvenance = async () => {
+      provenance = await prepareToolProvenance(configuredTools(pi), dependencies.auditOptions);
+      provenanceReady = true;
+    };
     const isRoutedMcp = (tool: ConfiguredToolInfo): boolean => Boolean(
-      routedMcp?.isAdmitted(tool) && isRoutingExtensionSource(tool.sourceInfo, dependencies.auditOptions),
+      routedMcp?.isAdmitted(tool) && isRoutingExtensionSource(tool.sourceInfo, { ...dependencies.auditOptions, provenance }),
     );
     const clearCapabilityEnvironment = (): void => {
       for (const name of CAPABILITY_ENV_FIELDS) delete env[name];
@@ -265,9 +279,8 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     };
 
     const verifyInventory = () => {
-      routedMcp?.validateCurrent();
       return verifyToolInventory(configuredTools(pi), {
-        manifest, isRoutedMcp,
+        manifest, isRoutedMcp, provenance,
         extensionPath: dependencies.auditOptions?.extensionPath,
         agentDir: dependencies.auditOptions?.agentDir,
       });
@@ -314,6 +327,8 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     const failClosed = (ctx: ExtensionContext | undefined, reason: string, controllerFailure = false): void => {
       if (retired || (fatalError && controllerFailure)) return;
       fatalError = reason;
+      preparation(pi, "sandbox", "failed");
+      preparation(pi, "prompt", null);
       const deliberatelyOff = controllerFailure && mode.snapshot().mode === "off";
       const activeClient = client;
       client = null;
@@ -334,8 +349,8 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
         failure: reason,
       }, ctx);
       if (ctx?.hasUI) ctx.ui.notify(`SRT tool routing failed closed: ${reason}`, "error");
-      writeHandshake(env.PI_SRT_ROUTING_HANDSHAKE_FILE, { ok: false, error: reason });
-      if (!deliberatelyOff) ctx?.shutdown();
+      void writeHandshake(env.PI_SRT_ROUTING_HANDSHAKE_FILE, { ok: false, error: reason }).catch(() => {});
+      if (!deliberatelyOff) { ctx?.abort?.(); ctx?.shutdown(); }
     };
 
     const enforceInventory = (ctx?: ExtensionContext, result = verifyInventory()): void => {
@@ -351,6 +366,14 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     };
 
     pi.events.on(SANDBOX_VERIFY_TOOLS_EVENT, (payload: any) => {
+      if (!provenanceReady) {
+        // Extension startup handlers run in load order. An earlier consumer can
+        // request composition before our asynchronous provenance preparation.
+        // Pending is not invalid, but grants no execution/declaration authority.
+        pi.setActiveTools([]);
+        payload.pending = true;
+        return;
+      }
       routedMcp?.syncDeclarations();
       refreshMcpPermission();
       const result = verifyInventory();
@@ -368,25 +391,15 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     });
 
     const startReadiness = (ctx: ExtensionContext): Promise<void> => {
+      if (retired) return Promise.reject(new Error("SRT tool routing runtime retired"));
+      if (fatalError && mode.snapshot().mode !== "off") return Promise.reject(new Error(fatalError));
       if (readiness) return readiness;
       lastContext = ctx;
       permittedNames = new Set();
       pi.setActiveTools([]);
       const requested = parseRequestedBuiltins(env.PI_SRT_ROUTING_BUILTIN_TOOLS);
       const requestedHostTools = parseRequestedHostTools(env.PI_SRT_ROUTING_HOST_TOOLS, manifest.keys());
-      if (mode.snapshot().mode === "off") {
-        // A retained explicit choice remains usable if the controller died during
-        // reload. Audit replacements first; this is never a health-based fallback.
-        const inventory = verifyInventory();
-        if (inventory.replacementErrors.length > 0) {
-          const reason = inventory.replacementErrors.join("; ");
-          failClosed(ctx, reason);
-          return Promise.reject(new Error(reason));
-        }
-        permittedNames = new Set([...requested, ...requestedHostTools.filter((name) => inventory.allowedNames.has(name))]);
-        pi.setActiveTools([...permittedNames]);
-        enforceInventory(ctx, inventory);
-      }
+
       const inherited = env.PI_SRT_ROUTING_LEASE !== undefined;
       // Only a replacement runtime in this same host process can adopt the
       // release duty. Child Pi processes inherit the marker but have another PID.
@@ -399,6 +412,20 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       emitLifecycle(lifecycleFromStatus(connectedStatus), ctx);
       readiness = (async () => {
         try {
+          if (retired) throw new Error("SRT tool routing runtime retired");
+          if (mode.snapshot().mode === "off") {
+            // A retained explicit choice remains usable if the controller died during
+            // reload. Audit replacements first; this is never a health-based fallback.
+            const inventory = verifyInventory();
+            if (inventory.replacementErrors.length > 0) {
+              const reason = inventory.replacementErrors.join("; ");
+              failClosed(ctx, reason);
+              return Promise.reject(new Error(reason));
+            }
+            permittedNames = new Set([...requested, ...requestedHostTools.filter((name) => inventory.allowedNames.has(name))]);
+            pi.setActiveTools([...permittedNames]);
+            enforceInventory(ctx, inventory);
+          }
           traceStartup("routing_connection_audit_start");
           let connected: any;
           let workspaceKey: string;
@@ -420,7 +447,18 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
               ...(retainedPolicy ? { effectiveSnapshot: retainedPolicy.effective } : {}),
             });
           } else {
-            const startup = parseStartupDescriptor(env.PI_SRT_ROUTING_STARTUP_DESCRIPTOR);
+            if (env.PI_SRT_ROUTING_COLD_ROOT_PID && env.PI_SRT_ROUTING_COLD_ROOT_PID !== String(process.pid)) {
+              throw new Error("Cold root authority does not belong to this Pi process");
+            }
+            // Legacy prepared descriptors remain attachment/bootstrap evidence.
+            // A cold root has no capability until the trusted helper completes.
+            const startup = env.PI_SRT_ROUTING_STARTUP_DESCRIPTOR
+              ? parseStartupDescriptor(env.PI_SRT_ROUTING_STARTUP_DESCRIPTOR)
+              : await (async () => {
+                  if (env.PI_SRT_ROUTING_COLD_ROOT_PID !== String(process.pid)) throw new Error("Cold root authority does not belong to this Pi process");
+                  return (dependencies.bootstrap ?? beginControllerStartupAsync)({ launchDirectory: ctx.cwd, signal: acquisitionAbort!.signal });
+                })();
+            env.PI_SRT_ROUTING_STARTUP_DESCRIPTOR = Buffer.from(JSON.stringify(startup)).toString("base64");
             rootStartup = startup;
             workspaceKey = startup.workspaceKey;
             workspaceRoot = startup.workspaceRoot;
@@ -428,7 +466,8 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
             ownsRootLease = true;
           }
           if (retired) {
-            connected.client.destroy?.();
+            if (!inherited || adoptRootLease) await connected.client.release?.();
+            else connected.client.destroy?.();
             throw new Error("SRT tool routing runtime retired during startup");
           }
           client = connected.client;
@@ -444,7 +483,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
           // spies may intentionally implement only the execution interface.
           if (typeof (activeClient as any).preparePolicy === "function") {
             policyService = createClientPolicyService({ client: activeClient,
-              configuration: createFilesystemConfigurationService({ home: os.homedir(), workspaceRoot,
+              configuration: filesystemConfiguration = createAsyncFilesystemConfiguration({ home: os.homedir(), workspaceRoot,
                 controllerRoot: path.dirname(requiredString(env.PI_SRT_ROUTING_SOCKET ?? connected.manifest?.socketPath, "controller socket")) }),
               control, publish: (next: any) => publishStatus(next),
             });
@@ -458,6 +497,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
               !/^[0-9a-f]{64}$/.test(status.policyGeneration) || !/^[0-9a-f]{64}$/.test(status.runtimeGeneration)) {
             throw new Error("SRT tool routing controller status does not match the requested workspace");
           }
+          if (retired) throw new Error("SRT tool routing runtime retired during policy preparation");
           const result = verifyInventory();
           if (result.replacementErrors.length > 0) {
             const reason = result.replacementErrors.join("; ");
@@ -480,6 +520,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
             delete env.PI_SRT_ROUTING_VM_ID;
           }
           startupReady = true;
+          preparation(pi, "sandbox", null);
           publishStatus(status, ctx);
           traceStartup("routing_connection_audit_complete");
           if (statusTimer) clearInterval(statusTimer);
@@ -495,7 +536,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
             });
           }, dependencies.statusIntervalMs ?? 2000);
           statusTimer.unref?.();
-          writeHandshake(env.PI_SRT_ROUTING_HANDSHAKE_FILE, {
+          await writeHandshake(env.PI_SRT_ROUTING_HANDSHAKE_FILE, {
             ok: true, workspaceKey, workspaceRoot, policyGeneration: status.policyGeneration,
             runtimeGeneration: status.runtimeGeneration, sidecarId: status.sidecarId, dockerHealthy: status.dockerHealthy,
             tools: [...SRT_ROUTING_BUILTIN_NAMES],
@@ -524,11 +565,11 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
         mode.assertIdle(() => ctx.isIdle?.() ?? true);
         // An explicit off choice cannot bypass the normal launch handshake.
         if (next === "off" && !startupReady && mode.snapshot().mode !== "off") {
-          await readiness;
+          await startReadiness(ctx);
           if (!startupReady) throw new Error(fatalError ?? "Sandbox startup is not ready");
         }
         await mode.switchMode(next, () => ctx.isIdle?.() ?? true, async () => {
-          await readiness;
+          await startReadiness(ctx);
           const activeClient = getClient() as SandboxClient & { status(): Promise<any> };
           const status = await activeClient.status();
           if (status.health !== "healthy" ||
@@ -550,75 +591,103 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     dependencies.onControl?.(control);
 
     pi.on("session_start", async (event, ctx) => {
+      await refreshProvenance();
       sessionManager = ctx.sessionManager;
       mode = await startConversationMode(sessionManager, event.reason);
       retainedPolicy = takeReloadPolicy(sessionManager, event.reason);
       // A retained off choice was already authorized after a successful normal
       // launch; a failed re-enable must not prevent an explicit return to off.
       startupReady = mode.snapshot().mode === "off";
+      preparation(pi, "sandbox", "starting");
       traceStartup("pi_initialize_complete");
-      if (ctx.hasUI) traceStartup("host_ui_ready");
-      const pending = startReadiness(ctx);
-      if (!ctx.hasUI) return pending;
-      void pending.catch(() => {});
+      // This is extension initialization, not proof of the terminal's first render.
+      if (ctx.hasUI) traceStartup("extension_session_start");
+      lastContext = ctx;
+      pi.setActiveTools([]);
+      connectedStatus = { health: "not initialized" };
+      emitLifecycle(lifecycleFromStatus(connectedStatus), ctx);
+      preparationTask = setImmediate(() => {
+        preparationTask = null;
+        if (!retired) void startReadiness(ctx).catch(() => {}); // failClosed reports failures.
+      });
     });
 
     routedMcp = installReviewedMcp(pi, {
       factory: createMcpExtension,
       createHttpTransport: dependencies.createHttpTransport ?? createInstalledHttpTransport,
-      approval: dependencies.mcpApproval ?? createWorkspaceApproval({ agentDir: getAgentDir() }),
+      approval: dependencies.mcpApproval ?? createAsyncWorkspaceApproval({ agentDir: getAgentDir() }),
       prepareLoadout,
       canDeclare: (_name: string, reviewedInspection: boolean) => !planningGuardActive() || reviewedInspection,
       onToolsChanged: () => {
-        refreshMcpPermission();
-        if (startupReady && !retired) {
-          enforceInventory(lastContext ?? undefined);
-          pi.setActiveTools(pi.getActiveTools()); // Refresh declaration projection, never restore a broader loadout.
-        }
+        if (retired || declarationsTask) return;
+        declarationsTask = setImmediate(() => {
+          declarationsTask = null;
+          if (retired) return;
+          refreshMcpPermission();
+          if (startupReady) {
+            try { enforceInventory(lastContext ?? undefined); }
+            catch { /* enforceInventory already reports and fails closed. */ }
+          }
+        });
       },
       connect: async () => {
-        await readiness;
+        if (!lastContext) throw new Error("Routing session has not started");
+        await startReadiness(lastContext);
         if (!startupReady || retired) throw new Error("Routed MCP requires a ready current-client sandbox policy");
         return getClient();
       },
     });
 
-    pi.on("input", async () => {
+    pi.on("input", async (_event, ctx) => {
+      preparation(pi, "prompt", "waiting");
       try {
         mode.assertExecutable();
-        if (mode.snapshot().mode === "on") { await readiness; getClient(); }
+        if (mode.snapshot().mode === "on") { await startReadiness(ctx); getClient(); }
+        else if (!readiness) await startReadiness(ctx).catch(() => {});
+        await refreshProvenance();
         enforceInventory(lastContext ?? undefined);
         return { action: "continue" };
       } catch {
         // Pi catches input-event errors and would continue the submission. A
         // handled result is the fail-closed boundary for queued prompts.
+        preparation(pi, "prompt", null);
         return { action: "handled" };
       }
     });
 
-    pi.on("before_agent_start", async () => {
-      mode.assertExecutable();
-      if (mode.snapshot().mode === "on") { await readiness; getClient(); }
-      await routedMcp?.ensureConnected(lastContext);
-      enforceInventory(lastContext ?? undefined);
+    pi.on("before_agent_start", async (_event, ctx) => {
+      try {
+        mode.assertExecutable();
+        if (mode.snapshot().mode === "on") { await startReadiness(ctx); getClient(); }
+        else if (!readiness) await startReadiness(ctx).catch(() => {});
+        await routedMcp?.ensureConnected(ctx);
+        await routedMcp?.validateCurrent();
+        refreshMcpPermission();
+        enforceInventory(ctx);
+      } catch (error) {
+        ctx.abort(); // Notification-hook exceptions alone do not stop Pi's agent loop.
+        throw error;
+      }
     });
 
     pi.on("turn_start", () => { enforceInventory(lastContext ?? undefined); });
-    pi.on("agent_start", () => { mode.agentStarted(); });
-    pi.on("agent_end", () => { mode.agentEnded(); });
+    pi.on("before_provider_request", () => { preparation(pi, "prompt", null); });
+    pi.on("agent_start", () => { mode.agentStarted(); preparation(pi, "prompt", "model handoff"); });
+    pi.on("agent_end", () => { mode.agentEnded(); preparation(pi, "prompt", null); });
     pi.on("tool_execution_start", (event) => { mode.toolStarted(event.toolCallId); });
     pi.on("tool_execution_end", (event) => { mode.toolEnded(event.toolCallId); });
 
     pi.on("tool_call", async (event) => {
       try { mode.assertExecutable(); }
       catch (error) { return { block: true, reason: error instanceof Error ? error.message : String(error) }; }
-      routedMcp?.validateCurrent();
+      await refreshProvenance();
+      await routedMcp?.validateCurrent();
       refreshMcpPermission();
       const tool = configuredTools(pi).find((candidate) => candidate.name === event.toolName);
       const allowed = Boolean(
         tool &&
           permittedNames.has(event.toolName) &&
-          (isSrtToolRoutingReplacement(tool, dependencies.auditOptions) ||
+          (isSrtToolRoutingReplacement(tool, { ...dependencies.auditOptions, provenance }) ||
             isHostAdapter(tool, manifest) || isRoutedMcp(tool)),
       );
       if (!allowed) {
@@ -630,13 +699,14 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       }
     });
 
-    pi.on("user_bash", async (event) => {
+    pi.on("user_bash", async (event, ctx) => {
       const gate = { command: event.command, result: undefined as any };
       pi.events.emit(SANDBOX_BEFORE_USER_BASH_EVENT, gate);
       if (gate.result) return gate.result;
       try {
         mode.assertExecutable();
-        if (mode.snapshot().mode === "on") { await readiness; getClient(); }
+        if (mode.snapshot().mode === "on") { await startReadiness(ctx); getClient(); }
+        else if (!readiness) await startReadiness(ctx).catch(() => {});
       } catch (error) {
         return {
           result: {
@@ -649,10 +719,18 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     });
 
     pi.on("session_shutdown", async (event, ctx) => {
+      retired = true;
+      if (declarationsTask) clearImmediate(declarationsTask);
+      declarationsTask = null;
+      if (preparationTask) clearImmediate(preparationTask);
+      preparationTask = null;
+      acquisitionAbort?.abort();
+      // Drain the single flight before transferring/releasing ownership.
+      await readiness?.catch(() => {});
       await routedMcp?.close();
+      await filesystemConfiguration?.close();
       retainReloadPolicy(sessionManager, event.reason, policyService?.retention());
       retireConversationMode(mode, sessionManager, event.reason);
-      retired = true;
       if (statusTimer) clearInterval(statusTimer);
       statusTimer = null;
       const pendingAbort = acquisitionAbort;
@@ -661,10 +739,13 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       const activeClient = client;
       client = null;
 
+      if (!activeClient && rootStartup && pendingAbort) {
+        stopStartedController(rootStartup);
+        delete env.PI_SRT_ROUTING_STARTUP_DESCRIPTOR;
+      }
       if (event.reason === "quit") {
         // A cold root owns the detached controller only until final quit. A
         // conversation replacement must leave it running for the next runtime.
-        if (!activeClient && rootStartup && pendingAbort) stopStartedController(rootStartup);
         if (ownsRootLease && !released) {
           released = true;
           await activeClient?.release?.().catch(() => {});
@@ -748,9 +829,9 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
         }, { triggerTurn: false });
         return next === "off" ? { message: SANDBOX_OFF_WARNING, level: "warning" } : { message: "Sandbox ON — future operations use the validated sandbox policy. Prior host effects are unchanged." };
       },
-      addGrant: async (access, pathname, ctx) => grantResult(await control.getPolicyService().addGrant(access, pathname, ctx), "Saved and activated grants for this client. Other active clients keep their snapshots."),
-      removeGrant: async (pathname, ctx) => grantResult(await control.getPolicyService().removeGrant(pathname, ctx), "Removed configured grant and activated this client's policy. Derived access is unchanged."),
-      reloadGrants: async (ctx) => grantResult(await control.getPolicyService().reloadGrants(ctx), "Reloaded saved grants for this client; controller unchanged."),
+      addGrant: async (access, pathname, ctx) => { await startReadiness(ctx); return grantResult(await control.getPolicyService().addGrant(access, pathname, ctx), "Saved and activated grants for this client. Other active clients keep their snapshots."); },
+      removeGrant: async (pathname, ctx) => { await startReadiness(ctx); return grantResult(await control.getPolicyService().removeGrant(pathname, ctx), "Removed configured grant and activated this client's policy. Derived access is unchanged."); },
+      reloadGrants: async (ctx) => { await startReadiness(ctx); return grantResult(await control.getPolicyService().reloadGrants(ctx), "Reloaded saved grants for this client; controller unchanged."); },
       report,
     }));
 

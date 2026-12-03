@@ -1,3 +1,4 @@
+import { preparation } from "../srt-tool-routing/preparation.mjs";
 import type {
 	ExtensionAPI,
 	ExtensionContext,
@@ -113,31 +114,55 @@ export function createGitTreeCheckpointsExtension(overrides: Partial<Dependencie
 		let enqueue = createQueue();
 		let sessionGeneration = 0;
 		let nonGitNoticeShown = false;
+		let discovery: Promise<void> | null = null;
+		let preparationTask: NodeJS.Immediate | null = null;
 
-		pi.on("session_start", async (_event, ctx) => {
-			const generation = ++sessionGeneration;
+		pi.on("session_start", (_event, ctx) => {
+			sessionGeneration++;
 			repository = null;
 			sessionId = null;
+			discovery = null;
+			preparation(pi, "git", "discovering");
 			enqueue = createQueue();
-			try {
-				const detected = await dependencies.findGitRepository(ctx.cwd, { runner });
-				if (generation !== sessionGeneration) return;
-				if (!detected) {
-					if (ctx.hasUI && !nonGitNoticeShown) {
-						nonGitNoticeShown = true;
-						ctx.ui.notify("Code checkpoints disabled outside a Git worktree", "info");
-					}
-					return;
-				}
-				repository = detected as GitRepository;
-				sessionId = ctx.sessionManager.getSessionId();
-			} catch (error) {
-				if (generation !== sessionGeneration) return;
-				if (ctx.hasUI) {
-					ctx.ui.notify(`Code checkpoints disabled: ${errorMessage(error)}`, "warning");
-				}
-			}
+			if (preparationTask) clearImmediate(preparationTask);
+			preparationTask = setImmediate(() => {
+				preparationTask = null;
+				void ensureRepository(ctx);
+			});
 		});
+		pi.on("session_shutdown", () => {
+			sessionGeneration++;
+			if (preparationTask) clearImmediate(preparationTask);
+			preparationTask = null;
+		});
+
+		function ensureRepository(ctx: ExtensionContext): Promise<void> {
+			if (discovery) return discovery;
+			const generation = sessionGeneration;
+			discovery = (async () => {
+				try {
+					const detected = await dependencies.findGitRepository(ctx.cwd, { runner });
+					if (generation !== sessionGeneration) return;
+					if (!detected) {
+						if (ctx.hasUI && !nonGitNoticeShown) {
+							nonGitNoticeShown = true;
+							ctx.ui.notify("Code checkpoints disabled outside a Git worktree", "info");
+						}
+						return;
+					}
+					repository = detected as GitRepository;
+					sessionId = ctx.sessionManager.getSessionId();
+				} catch (error) {
+					if (generation !== sessionGeneration) return;
+					if (ctx.hasUI) {
+						ctx.ui.notify(`Code checkpoints disabled: ${errorMessage(error)}`, "warning");
+					}
+				}
+			})().finally(() => {
+				if (generation === sessionGeneration) preparation(pi, "git", null);
+			});
+			return discovery;
+		}
 
 		async function captureAndPersist(ctx: ExtensionContext, reason: string, representedLeafId: string | null) {
 			const activeRepository = repository;
@@ -162,17 +187,27 @@ export function createGitTreeCheckpointsExtension(overrides: Partial<Dependencie
 		}
 
 		pi.on("before_agent_start", async (_event, ctx) => {
-			if (!repository || !sessionId) return;
+			const generation = sessionGeneration;
+			preparation(pi, "prompt", "waiting for Git");
+			await ensureRepository(ctx);
+			if (generation !== sessionGeneration) return;
+			if (!repository || !sessionId) { preparation(pi, "prompt", null); return; }
+			preparation(pi, "prompt", "checkpoint");
 			try {
 				await captureAndPersist(ctx, "before-prompt", ctx.sessionManager.getLeafId());
 			} catch (error) {
+				if (generation !== sessionGeneration) return;
 				if (ctx.hasUI) {
 					ctx.ui.notify(`Code checkpoint failed: ${errorMessage(error)}`, "warning");
 				}
 			}
+			if (generation === sessionGeneration) preparation(pi, "prompt", "model handoff");
 		});
+		pi.on("before_provider_request", () => { preparation(pi, "prompt", null); });
+		pi.on("agent_end", () => { preparation(pi, "prompt", null); });
 
 		pi.on("session_before_tree", async (event, ctx) => {
+			await ensureRepository(ctx);
 			const activeRepository = repository;
 			if (!activeRepository || !sessionId) return;
 
