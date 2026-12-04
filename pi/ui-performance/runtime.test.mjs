@@ -55,15 +55,16 @@ test("installed runtime input-to-agent-start boundary separates preparation from
  } finally { session.dispose(); }
 });
 
-for (const prepared of [false, true]) for (const connectionDelay of [15, 100]) test(`background MCP first request preserves upstream bounded wait (${connectionDelay}ms connection, prepared=${prepared})`, async (t) => {
+for (const prepared of [false, true]) for (const connectionDelay of [15, 100]) test(`lazy MCP declares tools only after loading (${connectionDelay}ms connection, prepared=${prepared})`, async (t) => {
  const { installReviewedMcp } = await import("../agent/extensions/srt-tool-routing/routed-mcp.mjs");
  const root = await createRepository(t);
  const { SessionManager, SettingsManager, DefaultResourceLoader, createAgentSession, createMcpExtension } = runtime;
  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false } });
  const model = { id: "mcp-fixture", provider: "fixture", api: "openai-completions", contextWindow: 32000, maxTokens: 1000, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
- const entry = { name: "local", scope: "user", config: { command: "fixture", exposure: "direct" } };
+ const entry = { name: "local", scope: "user", source: path.join(root, "mcp.json"), config: { command: "fixture", exposure: "direct" } };
  const server = { entry, launch: { argv: ["fixture"], cwd: root, env: {} } };
  let starts = 0, approvals = 0, projected;
+ const projections = [];
  const client = { policyGeneration: "a".repeat(64), onTerminal: () => () => {}, async openProcess(_argv, options) {
   starts++;
   assert.equal(approvals, 1, "approval preparation precedes connection");
@@ -86,22 +87,26 @@ for (const prepared of [false, true]) for (const connectionDelay of [15, 100]) t
   session.agent.getApiKey = async () => "fixture";
   session.agent.streamFunction = (_model, context) => {
    projected = ai.getCurrentTools(context.messages).map(tool => tool.name);
+   projections.push(projected);
    const stream = ai.createAssistantMessageEventStream();
-   const message = { role: "assistant", content: [{ type: "text", text: "ok" }], api: model.api, provider: model.provider, model: model.id, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() };
-   stream.push({ type: "done", reason: "stop", message }); stream.end(message); return stream;
+   const message = { role: "assistant", content: projections.length === 2 ? [{ type: "toolCall", id: "load-local", name: "mcp_connect", arguments: { server: "local" } }] : [{ type: "text", text: "ok" }], api: model.api, provider: model.provider, model: model.id, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: projections.length === 2 ? "toolUse" : "stop", timestamp: Date.now() };
+   stream.push({ type: "done", reason: message.stopReason, message }); stream.end(message); return stream;
   };
   await session.bindExtensions({});
   assert.equal(starts, 0); assert.equal(approvals, 0);
   if (prepared) {
    await new Promise(resolve => setTimeout(resolve, connectionDelay + 100));
-   assert.equal(starts, 1, "MCP connects before Return");
+   assert.equal(starts, 0, "MCP remains disconnected before Return");
    assert.equal(approvals, 1);
   }
   await session.prompt("first");
-  assert.equal(projected.includes("mcp__local__echo"), prepared || connectionDelay < 40, "first request uses upstream bounded declaration semantics");
+  assert.equal(projected.includes("mcp__local__echo"), false, "ordinary first prompt never loads MCP");
+  assert.equal(starts, 0);
   await new Promise(resolve => setTimeout(resolve, 120));
   await session.prompt("second");
-  assert.ok(projected.includes("mcp__local__echo"));
+  assert.equal(projections[1].includes("mcp__local__echo"), false);
+  assert.ok(projections[2].includes("mcp__local__echo"), "loader declares tools on the immediately following request");
+  await session.prompt("reuse");
   assert.equal(starts, 1); assert.equal(approvals, 1);
  } finally { await session._extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); }
 });
@@ -166,6 +171,8 @@ for (const immediate of [true, false]) test(`interactive rendering/input continu
   await mode.init();
   let probes = 0, gap = 0, lastProbe = performance.now();
   const inputProbe = setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - lastProbe); lastProbe = now; input("x"); probes++; mode.ui.requestRender(); }, 2);
+  assert.equal(mcpConnections, 0, "typing and ordinary prompts never connect MCP");
+  await session._extensionRunner.getCommand("mcp").handler("connect personal", session._extensionRunner.createContext());
   for (let i = 0; i < 300 && !session.getAllTools().some(tool => tool.name === "mcp__personal__inspect_199"); i++) await new Promise(resolve => setTimeout(resolve, 2));
   clearInterval(inputProbe);
   assert.equal(mode.editor.getText(), "x".repeat(probes), "no lost keys during actual MCP worker admission and 200-tool registration");

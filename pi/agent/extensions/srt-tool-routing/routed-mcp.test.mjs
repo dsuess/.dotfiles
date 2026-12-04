@@ -19,6 +19,7 @@ async function fixture(t, servers = { one: { command: "node" }, two: { command: 
   if (userServers) writeUser(userServers);
   const approval = createWorkspaceApproval({ store, agentDir }); await approval.initialize(ctx);
   let options, facade, changes = 0;
+  const connected = new Map();
   const definitions = new Map(), launches = [], handlers = new Map(), commands = new Map();
   const pi = {
     active: ["read", "ketch_search"],
@@ -34,31 +35,50 @@ async function fixture(t, servers = { one: { command: "node" }, two: { command: 
     return { policyGeneration: client.policyGeneration, send: async () => {}, close: async () => { launch.closed = true; } };
   } };
   const integration = installReviewedMcp(pi, {
-    factory: (given) => { options = given; return (givenPi) => { facade = givenPi; facade.registerCommand("mcp", { handler: async () => {} }); }; },
+    factory: (given) => { options = given; return (givenPi) => {
+      facade = givenPi;
+      facade.registerCommand("mcp", { handler: async () => {} });
+      facade.on("mcp_servers_change", async () => {
+        const entries = facade.getMcpServers();
+        for (const name of connected.keys()) if (!entries.some(entry => entry.name === name)) connected.delete(name);
+        for (const entry of entries) if (!connected.has(entry.name)) {
+          const transport = options.createTransport({ name: entry.name, config: entry.config, source: entry.extensionPath, scope: "extension" }, ctx.cwd,
+            entry.config.url ? { token() { throw new Error("OAuth must not run"); } } : undefined);
+          await transport.start();
+          await transport.send({ jsonrpc: "2.0", id: 1, method: "initialize" });
+          transport.emit(transport.messages ?? "message", { jsonrpc: "2.0", id: 1, result: { capabilities: {} } });
+          connected.set(entry.name, transport);
+        }
+      });
+    }; },
     approval, createHttpTransport, connect: async () => client,
     onToolsChanged: () => { changes++; },
   });
-  await integration.ensureConnected(ctx);
-  const loaded = options.loadConfig(ctx);
-  const connect = async (name) => { const entry = loaded.servers.find((entry) => entry.name === name); const transport = options.createTransport(entry, ctx.cwd, entry.config.url ? { token() { throw new Error("OAuth must not run"); } } : undefined); await transport.start(); return transport; };
+  await integration.ensureStarted(ctx);
+  const startup = options.loadConfig(ctx);
+  const loaded = approval.load(ctx);
+  const connect = async name => {
+    await definitions.get("mcp_connect").execute("connect", { server: name }, undefined, undefined, ctx);
+    return connected.get(name);
+  };
   t.after(() => integration.close());
-  return { pi, integration, definitions, launches, client, options, facade, changes: () => changes, connect, loaded, ctx, store, write, writeUser, commands };
+  return { pi, integration, definitions, launches, client, options, facade, changes: () => changes, connect, loaded, startup, ctx, store, write, writeUser, commands };
 }
 
 const offering = (name, execute = async () => ({ content: [], details: undefined })) => ({ name, exposure: "direct", parameters: {}, execute });
 
 test("independent servers normalize eligible exposure without discovery or host loadout resets", async (t) => {
   const f = await fixture(t); await f.connect("one"); await f.connect("two");
-  assert.deepEqual(f.facade.getMcpServers(), []);
-  assert.equal(f.loaded.servers[1].config.exposure, "direct");
-  assert.equal(f.loaded.servers[1].config.toolExposure.secret, "hidden");
+  assert.deepEqual(f.facade.getMcpServers().map(entry => entry.name), ["one", "two"]);
+  assert.equal(f.loaded.servers[1].entry.config.exposure, "direct");
+  assert.equal(f.loaded.servers[1].entry.config.toolExposure.secret, "hidden");
   f.facade.registerTool(offering("mcp__one__inspect")); f.facade.registerTool(offering("mcp__two__inspect"));
   for (const name of ["mcp__arbitrary__find_symbol", "list_mcp_resources", "tool_search"]) f.facade.registerTool(offering(name));
-  assert.equal(f.definitions.size, 2);
+  assert.equal(f.definitions.size, 3);
   f.facade.setActiveTools(["mcp__one__inspect"]);
-  assert.deepEqual(f.pi.active, ["read", "ketch_search", "mcp__one__inspect", "mcp__two__inspect"]);
-  assert.throws(() => f.options.createTransport({ ...f.loaded.servers[0], scope: "extension" }, f.ctx.cwd), /provenance/);
-  assert.throws(() => f.options.createTransport(f.loaded.servers[0], f.ctx.cwd, {}), /authentication/);
+  assert.deepEqual(f.pi.active, ["read", "ketch_search", "mcp_connect", "mcp__one__inspect", "mcp__two__inspect"]);
+  assert.throws(() => f.options.createTransport({ ...f.loaded.servers[0].entry, scope: "user" }, f.ctx.cwd), /provenance/);
+  assert.throws(() => f.options.createTransport(f.loaded.servers[0].entry, f.ctx.cwd, {}), /authentication/);
   assert.throws(() => f.options.updateConfig(), /read-only/);
 });
 
@@ -85,12 +105,12 @@ test("revocation and config changes retire before calls or reconnect and never r
   const definition = f.definitions.get("mcp__one__edit");
   await f.store.revoke(f.ctx.cwd);
   await assert.rejects(definition.execute(), /approval/);
-  await f.integration.ensureConnected(f.ctx); assert.equal(f.launches.length, 1); assert.equal(calls, 0);
-  assert.throws(() => f.options.createTransport(f.loaded.servers[0], f.ctx.cwd), /provenance/);
+  await f.integration.ensureStarted(f.ctx); assert.equal(f.launches.length, 1); assert.equal(calls, 0);
+  assert.throws(() => f.options.createTransport(f.loaded.servers[0].entry, f.ctx.cwd), /provenance/);
   await f.store.approve(readWorkspaceServers(f.ctx));
-  assert.throws(() => f.options.createTransport({ ...f.loaded.servers[0], config: { command: "other" } }, f.ctx.cwd), /provenance/);
+  assert.throws(() => f.options.createTransport({ ...f.loaded.servers[0].entry, config: { command: "other" } }, f.ctx.cwd), /provenance/);
   f.write({ one: { command: "other" } });
-  assert.throws(() => f.options.createTransport(f.loaded.servers[0], f.ctx.cwd), /provenance/);
+  assert.throws(() => f.options.createTransport(f.loaded.servers[0].entry, f.ctx.cwd), /provenance/);
 });
 
 test("approved Serena offerings need no planning exception; withdrawals stay retired", async (t) => {
@@ -159,9 +179,8 @@ test("user transports survive project revoke, but live config changes retire old
   f.writeUser({ personal: { command: "other" } });
   await assert.rejects(old.execute(), /configuration changed/); assert.equal(calls, 1);
   assert.equal(personal.closed, true);
-  await f.integration.ensureConnected(f.ctx); assert.equal(f.launches.length, 2);
-  const entry = f.options.loadConfig(f.ctx).servers[0];
-  const fresh = f.options.createTransport(entry, f.ctx.cwd); await fresh.start();
+  await f.integration.ensureStarted(f.ctx); assert.equal(f.launches.length, 2);
+  await f.connect("personal");
   assert.deepEqual(f.launches.at(-1).argv, ["other"]);
   await assert.rejects(old.execute(), /retired/);
   assert.ok(f.pi.active.includes("read"));
@@ -171,7 +190,7 @@ test("queued user stdio sends revalidate configuration before dispatch", async (
   const f = await fixture(t, {}, { userServers: { personal: { command: "node" } } });
   let release, sent = 0;
   const hold = new Promise((resolve) => { release = resolve; });
-  f.client.openProcess = async () => ({ policyGeneration: f.client.policyGeneration, close: async () => {}, send: async () => { sent++; await hold; } });
+  f.client.openProcess = async () => ({ policyGeneration: f.client.policyGeneration, close: async () => {}, send: async bytes => { if (JSON.parse(bytes).method === "initialize") return; sent++; await hold; } });
   const transport = await f.connect("personal");
   const first = transport.send({ jsonrpc: "2.0", id: 1, method: "tools/call" });
   await new Promise((resolve) => setImmediate(resolve));
@@ -180,4 +199,52 @@ test("queued user stdio sends revalidate configuration before dispatch", async (
   f.writeUser({ personal: { command: "node", enabled: false } }); release();
   await first; await rejected;
   assert.equal(sent, 1); assert.equal(transport.closed, true);
+});
+
+
+test("startup config and dynamic inventory are empty until a server is requested", async t => {
+  const f = await fixture(t);
+  assert.deepEqual(f.startup.servers, []);
+  assert.deepEqual(f.facade.getMcpServers(), []);
+  assert.equal(f.launches.length, 0);
+  assert.ok(f.definitions.has("mcp_connect"));
+});
+
+test("simultaneous selection is single-flight, reuses connections, and leaves other servers dormant", async t => {
+  const f = await fixture(t);
+  await Promise.all([f.connect("one"), f.connect("one")]);
+  assert.equal(f.launches.length, 1);
+  assert.deepEqual(f.facade.getMcpServers().map(entry => entry.name), ["one"]);
+  await f.integration.ensureStarted(f.ctx);
+  await f.commands.get("mcp").handler("status", f.ctx);
+  await f.commands.get("mcp").handler("approve", f.ctx);
+  assert.equal(f.launches.length, 1, "prompts, status and approval never select dormant servers");
+  await f.connect("two");
+  assert.equal(f.launches.length, 2);
+});
+
+test("missing, disabled, unsupported and unapproved selections never launch or change configuration", async t => {
+  const f = await fixture(t, {}, { userServers: {
+    disabled: { command: "node", enabled: false }, remote: { url: "https://example.invalid/mcp" },
+  } });
+  for (const name of ["missing", "disabled", "remote"]) await assert.rejects(f.connect(name), /unavailable/);
+  await assert.rejects(f.connect("one extra"), /exact configured/);
+  f.write({ project: { command: "node" } });
+  await assert.rejects(f.connect("project"), /not approved/);
+  assert.equal(f.launches.length, 0);
+});
+
+test("disabled live server retires; explicit retry after a failed connection does not affect siblings", async t => {
+  const f = await fixture(t, {}, { userServers: { personal: { command: "node" }, sibling: { command: "node" } } });
+  const sibling = await f.connect("sibling");
+  const open = f.client.openProcess;
+  f.client.openProcess = async () => { throw new Error("fixture unavailable"); };
+  await assert.rejects(f.connect("personal"), /fixture unavailable/);
+  assert.equal(sibling.closed, false);
+  f.client.openProcess = open;
+  const personal = await f.connect("personal");
+  f.writeUser({ personal: { command: "node", enabled: false }, sibling: { command: "node" } });
+  await assert.rejects(f.connect("personal"), /unavailable/);
+  assert.equal(personal.closed, true);
+  assert.equal(sibling.closed, false);
 });

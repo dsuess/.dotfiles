@@ -50,12 +50,12 @@ Configuration deployment does not install a Git hook for these tests.
 
 ## Asynchronous startup services and measured phases
 
-Startup schedules sandbox preparation, MCP configuration/connections and Git
-repository discovery after yielding. Demand joins existing single-flight work.
-Eligible user/saved-approved connections do not wait behind project approval.
-The upstream 10-second first-prompt direct-server bound is retained, not reset by
-approval completion. Shortened 40ms tests with 15/100ms local connections verify
-both immediate and prepared first-request declarations against installed Pi.
+Startup schedules sandbox preparation, MCP metadata/approval and Git repository
+discovery after yielding. Demand joins existing single-flight work. MCP connections
+are deliberately lazy: neither immediate nor prepared ordinary prompts connect
+servers. Installed-runtime tests with 15/100ms local connections issue
+`mcp_connect` from a model tool call and verify tools appear on the immediately
+following request. Eligible user loads do not wait behind project approval.
 
 Prewarm discovery only: fresh per-prompt capture remains mandatory. An installed
 InteractiveMode fixture observes actual synchronized terminal output before
@@ -104,7 +104,9 @@ saved-grant status/edits now run in dedicated session workers. Declaration hooks
 use snapshots only; async execution gates still revalidate live authority. Tool
 registration bursts coalesce inventory refreshes. Provenance resolution, handshake
 writes and installed HTTP-transport location lookup use asynchronous filesystem IO.
-No permission or upstream first-request wait is removed to improve responsiveness.
+Permissions remain unchanged. Dormant MCP servers no longer participate in the
+first-request wait; explicit loading waits for discovery and refreshes admission
+before returning, without waiting for a scheduled inventory callback.
 
 The interactive fixture now drives real editor keys during worker-backed admission
 and a 200-tool upstream registration burst. It checks every key, render progress,

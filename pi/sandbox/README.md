@@ -18,14 +18,22 @@ Print-mode leading `!` still executes routed Bash without a model. Informational
 `--yolo`, and leading MCP CLI behavior is unchanged. Read-only status does not
 start additional work, but startup preparation may already be running.
 
-Eligible user and saved-approved project MCP servers connect independently of
-unapproved project definitions. Interactive project approval may appear after the
-UI is usable; cancellation grants nothing and does not hold core execution or
-independent user connections. Newly approved servers join through the upstream
-dynamic-registration boundary. Non-interactive clients use saved approvals only.
-The upstream direct-server first-request wait remains **10 seconds**, once per
-manager startup. Slow optional servers may continue connecting after provider
-entry and declare their tools later. No implicit approval or host fallback occurs.
+MCP preparation reads metadata and project approval state only. No MCP process,
+HTTP connection, handshake, or tool enumeration starts until the agent calls
+`mcp_connect({"server":"<exact configured name>"})` or the user runs
+`/mcp connect <server>`. Ordinary prompts and status queries do not connect servers.
+The loader selects only that eligible server, waits for protocol/tool discovery,
+and declares its non-hidden tools for the next model request without `/reload`.
+Repeated loads reuse the session connection. Loads are serialized; cancellation
+retires an in-progress attempt, and connection setup is bounded to at most 60s
+(or a smaller configured timeout). No idle eviction is performed.
+
+Interactive project approval may appear after the UI is usable; cancellation
+grants nothing and does not hold core execution or independent user loading.
+Approval alone never connects servers. Non-interactive clients use saved approvals
+only. `mcp_list` stays metadata-only, including for servers without dedicated skills.
+Fibery and Slack skills under `agents/skills` load their matching server on demand.
+Loading a skill grants no permission and does not enable a disabled entry.
 
 Only repository discovery is prewarmed. Each prompt captures current code before
 provider execution, including edits made after discovery. Tree navigation retains
@@ -116,7 +124,7 @@ Neither scope adds filesystem grants or changes sandbox mode.
 During asynchronous interactive startup or an explicit approval action, a built-in dialog offers approval for eligible project-controlled servers without matching saved approval.
 The dialog shows the canonical folder, server names, executables, argument counts, working directories, and environment variable names. For HTTP, it shows the endpoint and host authority boundary.
 It omits argument and environment values because these values can contain secrets.
-Rejection or cancellation saves nothing and starts no unapproved server. Matching approved servers can still connect.
+Rejection or cancellation saves nothing and starts no unapproved server. Matching approved servers can still be loaded on demand.
 Empty or untrusted projects need no approval dialog. Each session offers the dialog once unless the user explicitly retries.
 Print, JSON, and RPC sessions can use matching saved approvals but cannot create approvals.
 
@@ -137,15 +145,16 @@ User and project stdio and literal loopback HTTP use the same restricted subset.
 The configuration reader accepts `command`, `args`, `cwd`, literal `env`, `type: "stdio"`, `enabled`, `exposure`, `toolExposure`, `description`, and `timeout`.
 Each configuration read is bounded to 64 KiB and rejects special files. Project configuration files and parents must not be symlinked. User Stow-managed aliases are supported with canonical source identity and live revalidation. Relative stdio working directories resolve against the session workspace, not the user configuration directory.
 Disabled servers do not connect. Non-hidden tools use direct exposure, including configured codemode and deferred tools.
-Hidden tools stay hidden. This initial integration adds no codemode, discovery, or resource plumbing.
+Hidden tools stay hidden. The loader adds no codemode, tool-search, or resource plumbing.
 
 | Command | Effect |
 | --- | --- |
-| `/mcp` | Show scoped authority information and the upstream connection manager. |
+| `/mcp` | Show scoped authority information and the upstream manager for selected servers; dormant servers are not connected. |
 | `/mcp approval` or `/mcp status` | Show the canonical folder and each server's source scope and user-configured eligibility or project approval status. |
-| `/mcp approve` | Retry the interactive approval dialog and refresh routed connections. |
+| `/mcp approve` | Retry the interactive approval dialog and refresh metadata without connecting servers. |
 | `/mcp revoke` | Remove this folder's saved project approval and retire project transports only; unchanged user connections remain usable. |
-| `/mcp reconnect <server>` | Reconnect currently eligible user or approved project definitions; changed configuration refreshes the manager. Calls are never replayed. |
+| `/mcp connect <server>` | Load one currently eligible user or approved project server, reusing a live connection. |
+| `/mcp reconnect <server>` | Explicitly retire and reconnect only the named eligible server using fresh configuration. Calls are never replayed. |
 
 Approval and revocation commands require an interactive terminal session.
 The manager's configuration controls are read-only here. Disable or remove user servers in the user configuration; use `/reload` or `/mcp reconnect <server>` to refresh. Project approval and revocation never write user entries into the approval store. After project edits, use `/mcp approve` or `/reload`.
@@ -163,11 +172,15 @@ Their npm-backed subprocesses use generated `cache/npm`, not host `~/.npm`.
 Core Bash retains its existing npm-cache behavior. Server descendants inherit SRT restrictions. IP egress remains unrestricted.
 
 Policy activation retires old-policy processes before the new policy becomes effective.
-The next prompt reconnects approved servers lazily with the current client policy and repeats approval checks.
+Ordinary prompts do not reconnect retired channels. Load the server again with
+`mcp_connect` or `/mcp connect <server>` when needed; current policy and authority
+are revalidated. Unrelated live servers remain connected.
 `/reload`, `/new`, `/resume`, `/fork`, and quit retire server authority and process groups.
 Transport loss never replays a tool request. Failed cleanup blocks further execution.
 `/sandbox off` does not move routed MCP onto the host. Routed MCP still requires a healthy controller.
 `mcp_list` remains metadata-only and grants no connection or tool authority.
+`mcp_connect` is bound to the routing extension provenance, not a name-only host
+adapter. Restricted child allowlists do not include it or general MCP authority.
 
 ### MCP and autonomous workflows
 

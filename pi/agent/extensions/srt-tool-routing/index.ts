@@ -386,7 +386,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       permittedNames = new Set();
       pi.setActiveTools([]);
       const requested = parseRequestedBuiltins(env.PI_SRT_ROUTING_BUILTIN_TOOLS);
-      const requestedHostTools = parseRequestedHostTools(env.PI_SRT_ROUTING_HOST_TOOLS, manifest.keys());
+      const requestedHostTools = parseRequestedHostTools(env.PI_SRT_ROUTING_HOST_TOOLS, [...manifest.keys(), "mcp_connect"]);
 
       const inherited = env.PI_SRT_ROUTING_LEASE !== undefined;
       // Only a replacement runtime in this same host process can adopt the
@@ -602,9 +602,16 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
 
     routedMcp = installReviewedMcp(pi, {
       factory: createMcpExtension,
+      allowConnect: env.PI_SRT_ROUTING_HOST_TOOLS === undefined || env.PI_SRT_ROUTING_HOST_TOOLS.split(",").includes("mcp_connect"),
       createHttpTransport: dependencies.createHttpTransport ?? createInstalledHttpTransport,
       approval: dependencies.mcpApproval ?? createAsyncWorkspaceApproval({ agentDir: getAgentDir() }),
       prepareLoadout,
+      onLoaded: async () => {
+        await refreshProvenance();
+        refreshMcpPermission();
+        enforceInventory(lastContext ?? undefined);
+        pi.setActiveTools(pi.getActiveTools()); // Reproject newly admitted declarations before the next request.
+      },
       onToolsChanged: () => {
         if (retired || declarationsTask) return;
         declarationsTask = setImmediate(() => {
@@ -647,7 +654,6 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
         mode.assertExecutable();
         if (mode.snapshot().mode === "on") { await startReadiness(ctx); getClient(); }
         else if (!readiness) await startReadiness(ctx).catch(() => {});
-        await routedMcp?.ensureConnected(ctx);
         await routedMcp?.validateCurrent();
         refreshMcpPermission();
         enforceInventory(ctx);

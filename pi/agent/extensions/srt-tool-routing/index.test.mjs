@@ -179,7 +179,7 @@ function createHarness(t, options = {}) {
     PI_SRT_ROUTING_IMAGE_GENERATION: HEX_A,
     PI_SRT_ROUTING_VM_ID: "vm-shared",
     PI_SRT_ROUTING_BUILTIN_TOOLS: "read,bash",
-    PI_SRT_ROUTING_HOST_TOOLS: "",
+    PI_SRT_ROUTING_HOST_TOOLS: options.reviewedMcp || options.projectMcp || options.userMcp ? "mcp_connect" : "",
     PI_SRT_ROUTING_HANDSHAKE_FILE: handshake,
   };
   if (options.root) {
@@ -260,6 +260,14 @@ function createHarness(t, options = {}) {
     commands,
     channels,
     mcpExecutions,
+    async loadMcp(server) {
+      if (options.projectMcp || options.reviewedMcp) await commands.get("mcp").handler("approve", ctx);
+      const result = await this.runTool("mcp_connect", { server });
+      assert.equal(result.isError, false, JSON.stringify(result));
+      const declared = [...definitions.values()].filter(tool => tool.name.startsWith(`mcp__${server}__`) && tool.exposure === "direct");
+      assert.deepEqual(definitions.get("read").prepareLoadout({ declared }).hiddenDeclarations, [], "loaded tools must be admitted before the next model request, without a timer tick");
+      await emit("turn_start");
+    },
     async changeOfferings(next) {
       offerings = next;
       channels.at(-1).receive("stdout", Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`));
@@ -387,6 +395,7 @@ test("verified late MCP offerings pass the real tool pipeline; identical names w
   await harness.emit("input");
   assert.equal(harness.channels.length, 0, "background MCP startup follows controller readiness");
   await harness.emit("before_agent_start");
+  await harness.loadMcp("serena");
   const name = "mcp__serena__get_symbols_overview";
   assert.ok(harness.active().includes(name));
   assert.equal(harness.definitions.has("mcp__serena__execute_shell_command"), true, "approved non-hidden offerings are normalized to direct exposure outside planning");
@@ -418,6 +427,7 @@ test("policy refresh reconnects lazily; core off mode never grants a host Serena
   await harness.emit("session_start", { reason: "startup" });
   await harness.emit("input");
   await harness.emit("before_agent_start");
+  await harness.loadMcp("serena");
   const name = "mcp__serena__get_symbols_overview";
   await harness.control.setMode("off", harness.ctx);
   assert.equal((await harness.runTool(name)).isError, false);
@@ -425,6 +435,7 @@ test("policy refresh reconnects lazily; core off mode never grants a host Serena
   await harness.channels[0].close();
   assert.equal(harness.active().includes(name), false);
   await harness.emit("before_agent_start");
+  await harness.loadMcp("serena");
   assert.equal(harness.channels.length, 2);
   assert.equal(harness.channels[1].policyGeneration, "e".repeat(64));
   assert.equal((await harness.runTool(name)).isError, false);
@@ -441,6 +452,7 @@ test("verified MCP authority is retired on every conversation/runtime replacemen
     await first.emit("session_start", { reason: "startup" });
   await first.emit("input");
     await first.emit("before_agent_start");
+  await first.loadMcp("serena");
     const name = "mcp__serena__get_symbols_overview";
     const retiredDefinition = first.definitions.get(name);
     assert.equal((await first.runTool(name)).isError, false);
@@ -450,6 +462,7 @@ test("verified MCP authority is retired on every conversation/runtime replacemen
     const next = createHarness(t, { reviewedMcp: true });
     await next.emit("session_start", { reason });
     await next.emit("before_agent_start");
+  await next.loadMcp("serena");
     assert.equal((await next.runTool(name)).isError, false);
     assert.notEqual(next.definitions.get(name).parameters, retiredDefinition.parameters);
     await next.emit("session_shutdown", { reason: "quit" });
@@ -1182,6 +1195,9 @@ test("real MCP manager routes independent servers, hides configured tools and en
   await harness.emit("session_start", { reason: "startup" });
   await harness.emit("input");
   await harness.emit("before_agent_start");
+  await harness.loadMcp("one"); await harness.loadMcp("two");
+  const capacity = await harness.runTool("mcp_connect", { server: "three" });
+  assert.equal(capacity.isError, true);
   for (let i = 0; i < 100 && harness.channels.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(harness.channels.length, 2);
   // Approval is independent of the first prompt; newly approved tools arrive dynamically.
@@ -1255,7 +1271,9 @@ for (const scope of ["project", "user"]) for (const count of [1, 2]) test(`actua
   const harness = createHarness(t, configuration);
   await harness.emit("session_start", { reason: "startup" });
   await harness.emit("input"); await harness.emit("before_agent_start");
+  assert.equal(calls.length, 0, "startup and prompt do not contact HTTP servers");
   for (let i = 0; i < count; i++) {
+    await harness.loadMcp(`local${i}`);
     for (let attempt = 0; attempt < 100 && !harness.definitions.has(`mcp__local${i}__echo`); attempt++) await new Promise(resolve => setTimeout(resolve, 5));
     const result = await harness.runTool(`mcp__local${i}__echo`);
     assert.equal(result.isError, false, JSON.stringify(result));
@@ -1274,6 +1292,7 @@ for (const scope of ["project", "user"]) for (const count of [1, 2]) test(`actua
     const replacement = createHarness(t, configuration);
     await replacement.emit("session_start", { reason });
     await replacement.emit("before_agent_start");
+    await replacement.loadMcp("local0");
     for (let attempt = 0; attempt < 100 && !replacement.definitions.has("mcp__local0__echo"); attempt++) await new Promise(resolve => setTimeout(resolve, 5));
     const result = await replacement.runTool("mcp__local0__echo");
     assert.equal(result.isError, false, JSON.stringify(result));
@@ -1288,6 +1307,7 @@ for (const options of [{ projectTrusted: false, mcpApprove: false }, { malformed
     const harness = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } }, ...options });
     await harness.emit("session_start", { reason: "startup" });
   await harness.emit("input"); await harness.emit("before_agent_start");
+    await harness.loadMcp("personal");
     assert.equal(harness.channels.length, 1);
     assert.equal((await harness.runTool("mcp__personal__find_symbol")).isError, false);
     await harness.control.setMode("off", harness.ctx);
@@ -1304,6 +1324,7 @@ test("explicit reconnect refreshes changed user definitions without replaying ca
   const harness = createHarness(t, { userMcp: { personal: { command: "/fixture/old" } }, projectTrusted: false, mcpApprove: false });
   await harness.emit("session_start", { reason: "startup" });
   await harness.emit("input"); await harness.emit("before_agent_start");
+  await harness.loadMcp("personal");
   await harness.runTool("mcp__personal__find_symbol");
   fs.writeFileSync(harness.userFile, JSON.stringify({ mcpServers: { personal: { command: "/fixture/new" } } }));
   await harness.commands.get("mcp").handler("reconnect personal", harness.ctx);
@@ -1316,13 +1337,13 @@ test("explicit reconnect refreshes changed user definitions without replaying ca
 });
 
 
-test("idle interactive session prepares controller and MCP in the background", async (t) => {
+test("idle interactive session prepares controller but leaves MCP disconnected", async (t) => {
   const harness = createHarness(t, { userMcp: { local: { command: "/usr/bin/fixture" } } });
   await harness.emit("session_start", { reason: "startup" });
   assert.equal(harness.connectCalls.length, 0, "startup hook yields before initialization");
-  for (let i = 0; i < 100 && !harness.channels.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  for (let i = 0; i < 100 && !harness.connectCalls.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(harness.connectCalls.length, 1);
-  assert.equal(harness.channels.length, 1);
+  assert.equal(harness.channels.length, 0);
   await harness.emit("session_shutdown", { reason: "quit" });
 });
 
@@ -1381,7 +1402,10 @@ test("pending project approval does not hold eligible user startup or core execu
   signal.addEventListener("abort", cancel, { once: true });
  });
  await h.emit("session_start", { reason: "startup" });
- for (let i = 0; i < 100 && !h.definitions.has("mcp__personal__find_symbol"); i++) await new Promise(resolve => setTimeout(resolve, 5));
+ await h.emit("input");
+ assert.equal(h.channels.length, 0);
+ const loaded = await h.runTool("mcp_connect", { server: "personal" });
+ assert.equal(loaded.isError, false, JSON.stringify(loaded));
  assert.equal(h.channels.length, 1);
  assert.equal(h.channels[0].argv[0], "/fixture/personal");
  assert.equal((await h.emit("input")).action, "continue");
@@ -1415,9 +1439,12 @@ test("many-tool startup and authority refresh never do synchronous filesystem wo
  let ticks = 0, maximumGap = 0, last = performance.now();
  const probe = setInterval(() => { const now = performance.now(); maximumGap = Math.max(maximumGap, now - last); last = now; ticks++; }, 2);
  try {
+  await h.emit("input");
+  await h.loadMcp("personal");
   for (let i = 0; i < 300 && !h.definitions.has(`mcp__personal__inspect_${count - 1}`); i++) await new Promise(resolve => setTimeout(resolve, 2));
   assert.ok(h.definitions.has(`mcp__personal__inspect_${count - 1}`));
   await h.emit("input"); await h.emit("before_agent_start");
+  await h.loadMcp("personal");
   await h.runTool("mcp__personal__inspect_0");
   assert.deepEqual(calls.filter(call => /workspace-approval|host-adapters|filesystem-grants|serena-profile/.test(call.stack)), [], "deferred startup/declaration/execution must not hide sync filesystem work");
 
@@ -1449,4 +1476,75 @@ for (const reason of ["startup", "reload", "resume", "new", "fork"]) test(`pre-r
  h.pi.events.emit(extensionModule.SANDBOX_VERIFY_TOOLS_EVENT, invalid);
  assert.match(invalid.error, /read.*trusted/);
  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("lazy loader is provenance-bound and unavailable to restricted children", async t => {
+  const h = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } } });
+  await h.emit("session_start", { reason: "startup" });
+  await h.emit("input"); await h.emit("before_agent_start");
+  assert.ok(h.active().includes("mcp_connect"));
+  assert.equal(h.channels.length, 0);
+  h.sourceByName.set("mcp_connect", { path: "/tmp/spoof.ts", source: "auto", scope: "user", origin: "top-level", baseDir: AGENT_DIR });
+  assert.equal((await h.runTool("mcp_connect", { server: "personal" })).isError, true);
+  assert.equal(h.channels.length, 0);
+  await h.emit("session_shutdown", { reason: "quit" });
+
+  const child = createHarness(t);
+  await child.emit("session_start", { reason: "startup" }); await child.emit("input");
+  assert.equal(child.definitions.has("mcp_connect"), false);
+  await assert.rejects(child.commands.get("mcp").handler("connect personal", child.ctx), /child tool allowlist/);
+  await child.emit("session_shutdown", { reason: "quit" });
+});
+
+for (const retirement of ["abort", "shutdown"]) test(`pending lazy load retires on ${retirement} without late declarations`, async t => {
+  const h = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } } });
+  let entered;
+  const pending = new Promise(resolve => { entered = resolve; });
+  h.client.openProcess = async () => {
+    entered();
+    return { policyGeneration: h.client.policyGeneration, send: async () => {}, close: async () => {} };
+  };
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input");
+  const abort = new AbortController();
+  const load = h.definitions.get("mcp_connect").execute("load", { server: "personal" }, abort.signal, undefined, h.ctx);
+  const rejected = assert.rejects(load);
+  await pending;
+  if (retirement === "abort") abort.abort();
+  else await h.emit("session_shutdown", { reason: "reload" });
+  await rejected;
+  assert.equal(h.definitions.has("mcp__personal__find_symbol"), false);
+  if (retirement === "abort") await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("ordinary prompts do not reconnect retired policy channels; explicit loading does", async t => {
+  const h = createHarness(t, { userMcp: { personal: { command: "/fixture/personal" } } });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input");
+  await h.loadMcp("personal");
+  const old = h.definitions.get("mcp__personal__find_symbol");
+  h.client.policyGeneration = "e".repeat(64);
+  await h.emit("before_agent_start");
+  assert.equal(h.channels.length, 1);
+  assert.equal(h.channels[0].closed, true);
+  await h.loadMcp("personal");
+  assert.equal(h.channels.length, 2);
+  await assert.rejects(old.execute("old", {}), /retired/);
+  assert.equal((await h.runTool("mcp__personal__find_symbol")).isError, false);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("empty tool sets connect once and explicit loading obeys its timeout", async t => {
+  const h = createHarness(t, { userMcp: { empty: { command: "/fixture/empty" }, slow: { command: "/fixture/slow", timeout: 0.02 } }, offerings: [] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input");
+  await h.loadMcp("empty"); await h.loadMcp("empty");
+  assert.equal(h.channels.length, 1);
+  let closed = false;
+  h.client.openProcess = async () => ({ policyGeneration: h.client.policyGeneration, send: async () => {}, close: async () => { closed = true; } });
+  // Keep the fixture event loop alive while the production deadline is unref'ed.
+  const keepAlive = setInterval(() => {}, 100);
+  try {
+    const result = await h.runTool("mcp_connect", { server: "slow" });
+    assert.equal(result.isError, true);
+    assert.equal(closed, true);
+    assert.equal(h.channels[0].closed, false, "timeout must not retire a sibling");
+  } finally { clearInterval(keepAlive); await h.emit("session_shutdown", { reason: "quit" }); }
 });
