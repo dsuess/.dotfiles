@@ -70,7 +70,7 @@ test("registers exactly one strict prompt/model/thinkingLevel subagent tool sche
 	assert.equal(tool.parameters.properties.tools, undefined);
 });
 
-test("inherits model, thinking, effective prompt, active tools, and inspection policy automatically", async () => {
+test("inherits model, thinking, effective prompt and active tools without workflow policy", async () => {
 	let request;
 	const updates = [];
 	const harness = createHarness({
@@ -103,7 +103,6 @@ test("inherits model, thinking, effective prompt, active tools, and inspection p
 			"read", "bash", "subagent", "show_spec", "run_workflow",
 		],
 		cwd: "/workspace/project",
-		childPolicy: { role: "scout", files: [], cwd: "/workspace/project" },
 		signal: request.signal,
 		onActivity: request.onActivity,
 	});
@@ -146,7 +145,8 @@ test("model and thinking overrides are independent of inherited defaults and res
 		assert.deepEqual(request.activeTools, [
 			"read", "bash", "subagent", "show_spec", "run_workflow",
 		]);
-		assert.equal(request.childPolicy.role, "scout");
+		assert.equal("childPolicy" in request, false);
+		assert.equal("evidenceLabels" in request, false);
 	});
 
 	await t.test("thinking only", async () => {

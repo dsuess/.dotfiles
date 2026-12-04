@@ -25,7 +25,6 @@ const deterministic = [
   ["Herdr Shift+Enter", "node", ["--test", "agent/extensions/herdr-shift-enter/input.test.mjs"]],
   ["session archives", "node", ["--test", "agent/extensions/session-archive/archive.test.mjs", "agent/extensions/session-archive/adversarial.test.mjs", "agent/extensions/session-archive/compact.test.mjs", "agent/extensions/session-archive/runtime.test.mjs"]],
   ["MCP configuration inventory", "node", ["--test", "agent/extensions/mcp-inventory/inventory.test.mjs"]],
-  ["spec-workflow", "npm", ["--prefix", "agent/extensions/spec-workflow", "run", "check"]],
   ["fzf-file-picker", "npm", ["--prefix", "agent/extensions/fzf-file-picker", "run", "check"]],
   ["git-tree-checkpoints", "npm", ["--prefix", "agent/extensions/git-tree-checkpoints", "run", "check"]],
   ["RTK stale prompt guard", "node", ["--test", "agent/extensions/pi-rtk-optimizer/stale-status.test.mjs"]],

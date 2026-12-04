@@ -2,50 +2,19 @@
 
 ## Workflow Orchestration
 
-### Role boundaries
+### 1. Agree Outcomes, Then Implement
 
-- Coordinator-only workflow rules below apply to the parent conversation. Delegated
-  children follow their assigned role and return the requested report; they never
-  seek user approval, invoke parent workflow tools, or commit changes.
-- The coordinator investigates, agrees the spec, and invokes the scheduler. The
-  planner decomposes approved scope without editing. Workers implement only their
-  owned tasks. The verifier independently checks outcomes without editing.
-- Ordinary `subagent` calls are inspection scouts. Implementation and independent
-  verification must use scheduler-owned children, not parent-context simulation.
-
-### 1. Agree Outcomes, Then Execute Autonomously
-
-- There are no planning or implementation modes. Investigate development requests,
-  then iterate with the user on a specification before changing code. Direct
-  questions and read-only research do not need a development run.
+- Investigate development requests, then iterate with the user on the intended
+  behavior before changing code. Direct questions and read-only research need no
+  such agreement.
 - Grill the specification: observable success, concrete examples and counterexamples,
   edge cases, non-goals, compatibility, constraints, and executable testing strategy.
   Resolve repository facts yourself. Batch only unresolved user-owned decisions.
-  Use `grill-with-docs` for substantial spec interviews and `spec-review` to resolve
-  spec comments. Stop grilling once remaining choices are implementation details.
-- Present the complete specification with `show_spec`. Explicit user agreement
-  authorizes the exact revision; the user may review it with full-document or
-  revision-diff review. Never ask the user to review an implementation plan or code
-  as a routine checkpoint.
-- After agreement, use `run_workflow`. Its durable scheduler runs a high-level
-  planner, dependency-ready implementation workers, and a fresh-context verifier.
-  Keep plans internal and revisable; changing agreed behavior requires a new spec.
-- Use configured role models, overridden by the user's prompt. Do not guess missing
-  model IDs or silently fall back. The verifier must differ from implementation and
-  escalation models. Collect unavailable/missing role assignments together.
-- Workers share a checkout with exclusive file ownership. Serialize overlapping
-  files and mutable test resources. Only the coordinator stages and commits.
-- Verify the specification, not conformity to the implementation plan. Require
-  captured evidence for acceptance criteria and a separate minimality assessment.
-  Never weaken checks or inflate scope to obtain approval.
-- Repair automatically for two ordinary rounds, then one stronger-model round.
-  Stop on non-convergence or user-owned ambiguity, grouping blockers. No time,
-  token, cost or fixed concurrency budgets are imposed.
+  Use `grill-with-docs` for substantial spec interviews. Stop grilling once
+  remaining choices are implementation details.
 - Local verified commits are allowed; preserve unrelated staged/unstaged work.
   Pushes, deployment and destructive operations need separate authorization.
-- Pause on exit/session switch and reconcile partial work before resuming. Never
-  blindly replay a mutation or commit. Report achieved outcomes, evidence and
-  remaining risks at a high level.
+- Report achieved outcomes, evidence and remaining risks at a high level.
 
 ### 2. Context-First Delegation and Subagents
 
@@ -54,20 +23,18 @@
   parent; delegation has startup and coordination costs.
 - Treat the parent as the coordinator. It retains the user's intent, accepted
   decisions, synthesis, integration, user communication, and ownership of any
-  plan or workflow ledger.
+  plan.
 - Delegate when the parent needs the conclusion but not the verbose process,
   when a bounded task can run from a self-contained briefing, or when genuinely
   independent branches benefit from parallel exploration. Context protection is
   the primary goal; cost and latency savings are secondary.
 - Use scouts for broad codebase discovery, web or documentation research, large
   log or test-output inspection, inventories, and alternative analysis. Use
-  scheduler-owned workers for bounded implementation or verification with clear
-  ownership and acceptance criteria. The scheduler supplies `spec-plan`, `tdd`, or
-  `spec-verify` guidance explicitly; children do not rely on automatic skill discovery.
+  subagents for bounded implementation or verification with clear ownership and
+  acceptance criteria.
 - Before delegation, make required context explicit and resolve user-owned
   decisions. Do not split tightly coupled edits or shared mutable state across
-  concurrent workers. Keep coupled implementation in one scheduler-owned worker;
-  the coordinator supplies context and resolves decisions rather than implementing it.
+  concurrent workers. Keep coupled implementation in one worker.
 - Parallelize independent workstreams. Give implementation workers disjoint
   ownership so siblings cannot overwrite or contradict one another.
 - Give each child one complete, self-contained prompt containing the objective,
@@ -88,9 +55,7 @@
   every subagent. Resolve model-family names to a current catalog ID.
 - Use the agreed role assignments; never silently substitute unavailable models.
   Collect missing assignments together before execution.
-- If scouts are unavailable, the coordinator may investigate directly. If a
-  required workflow role is unavailable, stop that execution with a blocker; never
-  simulate independent verification in the implementer's context.
+- If scouts are unavailable, the coordinator may investigate directly.
 
 ### 3. Learn From Corrections
 

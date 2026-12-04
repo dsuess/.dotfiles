@@ -204,7 +204,7 @@ function buildChildSystemPrompt(systemPrompt) {
 	return inherited ? `${inherited}\n\n${guardrails}\n` : `${guardrails}\n`;
 }
 
-function createChildEnvironment(baseEnv, builtinTools, hostTools, policyPath) {
+function createChildEnvironment(baseEnv, builtinTools, hostTools) {
 	const env = { ...baseEnv };
 	for (const name of [
 		"PI_SESSION_ID",
@@ -212,7 +212,6 @@ function createChildEnvironment(baseEnv, builtinTools, hostTools, policyPath) {
 		"PI_PROVIDER",
 		"PI_MODEL",
 		"PI_REASONING_LEVEL",
-		"PI_WORKFLOW_CHILD_POLICY",
 		"PI_LAUNCHER_CHAIN",
 		"PI_SRT_ROUTING_STARTUP_DESCRIPTOR",
 		"PI_SRT_ROUTING_BUILTIN_TOOLS",
@@ -224,7 +223,6 @@ function createChildEnvironment(baseEnv, builtinTools, hostTools, policyPath) {
 	env.PI_SUBAGENT_CHILD = "1";
 	env.PI_SRT_ROUTING_BUILTIN_TOOLS = builtinTools.join(",");
 	env.PI_SRT_ROUTING_HOST_TOOLS = hostTools.join(",");
-	if (policyPath) env.PI_WORKFLOW_CHILD_POLICY = policyPath;
 	return env;
 }
 
@@ -308,7 +306,6 @@ export async function runSubagent(options, dependencies = {}) {
 		systemPrompt = "",
 		activeTools = [],
 		cwd,
-		childPolicy,
 		onEvent,
 		signal,
 		onActivity,
@@ -347,12 +344,6 @@ export async function runSubagent(options, dependencies = {}) {
 			"--no-prompt-templates",
 			"--system-prompt", promptPath,
 		];
-		let policyPath;
-		if (childPolicy) {
-			policyPath = path.join(promptDirectory, "policy.json");
-			await writeFile(policyPath, JSON.stringify(childPolicy), { mode: 0o600 });
-			args.push("-e", new URL("../spec-workflow/child.ts", import.meta.url).pathname);
-		}
 		if (thinkingLevel) args.push("--thinking", thinkingLevel);
 		args.push(...childToolCliArgs(capabilities, baseEnv));
 
@@ -428,7 +419,7 @@ export async function runSubagent(options, dependencies = {}) {
 			try {
 				child = spawnImpl(piCommand, args, {
 					cwd,
-					env: createChildEnvironment(baseEnv, capabilities.builtins, capabilities.hostAdapters, policyPath),
+					env: createChildEnvironment(baseEnv, capabilities.builtins, capabilities.hostAdapters),
 					shell: false,
 					detached: process.platform !== "win32",
 					stdio: ["pipe", "pipe", "pipe"],

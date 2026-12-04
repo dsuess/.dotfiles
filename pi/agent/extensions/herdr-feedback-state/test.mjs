@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import extension from "./index.ts";
 import { ASK_USER_BLOCKED_EVENT } from "../../packages/ask-user-question/events.ts";
-import { WORKFLOW_STATE_EVENT } from "../spec-workflow/events.ts";
 
 const BLOCKING_UI_METHODS = ["select", "confirm", "input", "editor", "custom"];
 const WAITING = { active: true, label: "waiting for feedback" };
@@ -82,15 +81,12 @@ test("keeps the aggregate blocked for every overlap and clear order", async () =
 		ui.custom = () => custom.promise;
 		const harness = createHarness(ui);
 		await harness.lifecycle("session_start");
-		harness.emitEvent(WORKFLOW_STATE_EVENT, { mode: "normal", feedbackPending: true });
 		harness.emitEvent(ASK_USER_BLOCKED_EVENT, { active: true });
 		const uiWait = ui.custom(() => undefined);
 
 		if (clearQuestionnaireFirst) {
 			harness.emitEvent(ASK_USER_BLOCKED_EVENT, { active: false });
-			harness.emitEvent(WORKFLOW_STATE_EVENT, { mode: "planning", feedbackPending: false });
 		} else {
-			harness.emitEvent(WORKFLOW_STATE_EVENT, { mode: "planning", feedbackPending: false });
 			harness.emitEvent(ASK_USER_BLOCKED_EVENT, { active: false });
 		}
 		assert.deepEqual(harness.reports, [WAITING]);
@@ -156,27 +152,6 @@ test("clears fallback waits after rejection and synchronous throw", async () => 
 	}
 });
 
-test("restores durable workflow state but retires transient waits on replacement", async () => {
-	const firstUI = createUI();
-	const secondUI = createUI();
-	const pending = deferred();
-	firstUI.editor = () => pending.promise;
-	const harness = createHarness(firstUI);
-	harness.emitEvent(WORKFLOW_STATE_EVENT, { mode: "normal", feedbackPending: true });
-	await harness.lifecycle("session_start");
-	const retired = firstUI.editor("feedback");
-	harness.emitEvent(ASK_USER_BLOCKED_EVENT, { active: true });
-	await harness.lifecycle("session_start", { lifecycleUI: secondUI });
-	assert.equal(harness.listenerCount(ASK_USER_BLOCKED_EVENT), 1);
-	assert.deepEqual(harness.reports, [WAITING, { active: false }, WAITING]);
-	pending.resolve("late");
-	await retired;
-	await nextTurn();
-	assert.deepEqual(harness.reports, [WAITING, { active: false }, WAITING]);
-	harness.emitEvent(WORKFLOW_STATE_EVENT, { mode: "planning", feedbackPending: false });
-	assert.deepEqual(harness.reports, [WAITING, { active: false }, WAITING, { active: false }]);
-});
-
 test("shutdown restores UI, unsubscribes, clears once, and ignores retired completions", async () => {
 	const ui = createUI();
 	const pending = deferred();
@@ -188,7 +163,6 @@ test("shutdown restores UI, unsubscribes, clears once, and ignores retired compl
 	await harness.lifecycle("session_shutdown");
 	assert.equal(ui.select, original);
 	assert.equal(harness.listenerCount(ASK_USER_BLOCKED_EVENT), 0);
-	assert.equal(harness.listenerCount(WORKFLOW_STATE_EVENT), 0);
 	assert.deepEqual(harness.reports, [WAITING, { active: false }]);
 	pending.resolve(undefined);
 	await retired;

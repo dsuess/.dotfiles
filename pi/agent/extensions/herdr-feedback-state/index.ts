@@ -3,10 +3,6 @@ import {
 	ASK_USER_BLOCKED_EVENT,
 	type AskUserBlockedEventPayload,
 } from "../../packages/ask-user-question/events.ts";
-import {
-	WORKFLOW_STATE_EVENT,
-
-} from "../spec-workflow/events.ts";
 
 /**
  * Human-feedback state has one semantic boundary:
@@ -31,7 +27,6 @@ type BlockingUI = Record<BlockingUIMethod, (...args: unknown[]) => unknown>;
 export default function feedbackStateExtension(pi: ExtensionAPI): void {
 	const sources = new Map<string, string>();
 	let rootSession = false;
-	let workflowActive = false;
 	let installation = 0;
 	let nextUIOperation = 0;
 	let edgeActive = false;
@@ -39,7 +34,6 @@ export default function feedbackStateExtension(pi: ExtensionAPI): void {
 	let clearBlockingUITimer: ReturnType<typeof setTimeout> | undefined;
 	let restoreUI: (() => void) | undefined;
 	let unsubscribeQuestionnaire: (() => void) | undefined;
-	let unsubscribeWorkflow: (() => void) | undefined;
 
 	function publishEdge(): void {
 		if (!rootSession) return;
@@ -133,15 +127,8 @@ export default function feedbackStateExtension(pi: ExtensionAPI): void {
 		setSource("questionnaire", payload?.active === true);
 	}
 
-	function updateWorkflow(data: unknown): void {
-		const payload = data as { feedbackPending?: boolean } | undefined;
-		workflowActive = payload?.feedbackPending === true;
-		setSource("spec-workflow", workflowActive);
-	}
-
 	function subscribe(): void {
 		unsubscribeQuestionnaire ??= pi.events.on(ASK_USER_BLOCKED_EVENT, updateQuestionnaire);
-		unsubscribeWorkflow ??= pi.events.on(WORKFLOW_STATE_EVENT, updateWorkflow);
 	}
 
 	function releasePublishedEdge(): void {
@@ -159,18 +146,12 @@ export default function feedbackStateExtension(pi: ExtensionAPI): void {
 		rootSession = false;
 		edgeActive = false;
 		sources.clear();
-		if (workflowActive && !disposeSubscriptions) sources.set("spec-workflow", WAITING_LABEL);
 		if (disposeSubscriptions) {
 			unsubscribeQuestionnaire?.();
 			unsubscribeQuestionnaire = undefined;
-			unsubscribeWorkflow?.();
-			unsubscribeWorkflow = undefined;
-			workflowActive = false;
 		}
 	}
 
-	// Subscribe at factory time so the durable spec producer can publish its
-	// restored snapshot from its own session_start handler in any load order.
 	subscribe();
 
 	pi.on("session_start", (_event, ctx) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -240,6 +240,29 @@ test("constructs an inherited ephemeral child, sends the task only on stdin, and
 	} finally {
 		await rm(tmpRoot, { recursive: true, force: true });
 	}
+});
+
+test("role instructions do not change admitted native or routed capabilities", async () => {
+ const activeTools = ["read", "bash", "edit", "write", "ketch_search", "mcp__private__tool", "subagent", "show_spec", "run_workflow"];
+ for (const baseEnv of [{}, { PI_SRT_ROUTING: "1" }]) {
+  const calls = [];
+  for (const role of ["planner", "worker", "verifier"]) {
+   const proc = new FakeProcess();
+   await runSubagent(baseOptions({ activeTools, systemPrompt: `You are a delegated ${role}, not the parent coordinator.` }), {
+    baseEnv,
+    spawnImpl(_command, args, options) {
+     calls.push({ toolArgs: args.slice(args.includes("--tools") ? args.indexOf("--tools") : args.indexOf("--no-builtin-tools")), env: options.env });
+     queueMicrotask(() => emitAndClose(proc, [assistant({ text: "ok" })]));
+     return proc;
+    },
+   });
+  }
+  assert.deepEqual(calls[0], calls[1]); assert.deepEqual(calls[1], calls[2]);
+  assert.equal(calls[0].env.PI_SRT_ROUTING_BUILTIN_TOOLS, "read,bash,edit,write");
+  assert.equal(calls[0].env.PI_SRT_ROUTING_HOST_TOOLS, "ketch_search");
+  assert.doesNotMatch(JSON.stringify(calls[0].toolArgs), /mcp__private__tool|subagent|show_spec|run_workflow/);
+  if (!baseEnv.PI_SRT_ROUTING) assert.ok(calls[0].toolArgs.includes("--no-mcp"));
+ }
 });
 
 test("passes trusted host adapters only through the private post-handshake allowlist", async () => {

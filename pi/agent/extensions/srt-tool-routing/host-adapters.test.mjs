@@ -80,15 +80,6 @@ test("known host adapters do not require a manual provenance manifest", () => {
   assert.deepEqual([...withoutAdapters.allowedNames], [...SRT_ROUTING_BUILTIN_NAMES]);
 });
 
-test("workflow tools are parent-only child capabilities", () => {
-  const capabilities = splitChildCapabilities([
-    "read", "show_spec", "run_workflow", "ketch_search",
-  ]);
-  assert.deepEqual(capabilities.builtins, ["read"]);
-  assert.deepEqual(capabilities.hostAdapters, ["ketch_search"]);
-  assert.deepEqual(capabilities.rejected, ["show_spec", "run_workflow"]);
-});
-
 test("inventory rejects missing, source-spoofed, and unknown tool slots", () => {
   const options = { extensionPath: EXTENSION_PATH, agentDir: AGENT_DIR };
   const unknown = {
@@ -129,16 +120,16 @@ test("MCP inventory is a host adapter, but server tools require separate admissi
   assert.deepEqual(result.replacementErrors, []);
   assert.equal(result.allowedNames.has("mcp_list"), true);
   assert.deepEqual(result.untrusted.map((t) => t.name), ["mcp__serena__execute"]);
-  const child = splitChildCapabilities(["read", "mcp_list", "mcp__serena__execute", "run_workflow"]);
+  const child = splitChildCapabilities(["read", "mcp_list", "mcp__serena__execute"]);
   assert.deepEqual(child.hostAdapters, ["mcp_list"]);
-  assert.deepEqual(child.rejected, ["mcp__serena__execute", "run_workflow"]);
+  assert.deepEqual(child.rejected, ["mcp__serena__execute"]);
 });
 
 test("session history is optional host retrieval and an isolated child capability", () => {
   const manifest = createHostAdapterManifest();
   assert.match(manifest.get("session_history").hostEffects.join(" "), /current-branch/);
-  const capabilities = splitChildCapabilities(["session_history", "run_workflow"]);
+  const capabilities = splitChildCapabilities(["session_history"]);
   assert.deepEqual(capabilities.hostAdapters, ["session_history"]);
-  assert.deepEqual(capabilities.rejected, ["run_workflow"]);
+  assert.deepEqual(capabilities.rejected, []);
   assert.deepEqual(verifyToolInventory(replacementTools(), { extensionPath: EXTENSION_PATH, agentDir: AGENT_DIR }).replacementErrors, []);
 });
