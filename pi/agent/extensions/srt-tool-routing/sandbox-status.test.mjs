@@ -59,6 +59,7 @@ test("/sandbox reports live controller state without settings or lifecycle mutat
     registerToolRenderer() {},
     registerTool(definition) { definitions.set(definition.name, definition); },
     registerCommand(name, definition) { commands.set(name, definition); },
+    registerShortcut() {},
     on(name, handler) { if (!handlers.has(name)) handlers.set(name, []); handlers.get(name).push(handler); },
     events: { on() { return () => {}; }, emit() {} },
     getAllTools() {

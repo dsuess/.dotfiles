@@ -21,7 +21,7 @@ function fixture({ hasUI = true, mode = "tui", selections = [], inputs = [], san
   const actions = {
     async status(context) { assert.equal(context, ctx); calls.push(["status"]); return status; },
     async listGrants(context) { assert.equal(context, ctx); calls.push(["list"]); return { message: "Saved: ro /shared\nEffective: none" }; },
-    async setMode(mode, context) { assert.equal(context, ctx); calls.push(["mode", mode]); return { message: `Mode: ${mode}`, level: mode === "off" ? "warning" : "info" }; },
+    async setMode(mode, context) { assert.equal(context, ctx); calls.push(["mode", mode]);  },
     async addGrant(access, path, context) { assert.equal(context, ctx); calls.push(["add", access, path]); return { message: "Saved and effective grants updated." }; },
     async removeGrant(path, context) { assert.equal(context, ctx); calls.push(["remove", path]); return { message: "Configured grant removed." }; },
     async reloadGrants(context) { assert.equal(context, ctx); calls.push(["reloadGrants"]); return { message: "Saved grants reloaded." }; },
@@ -66,7 +66,7 @@ test("explicit commands dispatch to the injected services with no dialogs", asyn
   }
   assert.deepEqual(f.calls, [["status"], ["mode", "on"], ["mode", "off"], ["list"], ["add", "ro", "/shared skills"], ["add", "rw", "~/some scratch"], ["remove", "/shared skills"], ["reloadGrants"]]);
   assert.deepEqual(f.dialogs, []);
-  assert.equal(f.reports[2].level, "warning");
+  assert.equal(f.reports.length, 7, "on/off success is silent");
   assert.equal(f.reports.at(-1).message, SANDBOX_HELP);
 });
 

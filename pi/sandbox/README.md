@@ -307,6 +307,8 @@ pi-sbx prune --force          # removes validated stopped Pi sidecars only
 
 ## Sandbox controls
 
+**Shift+Tab** toggles sandbox mode for the current conversation without opening a menu, using the same idle-only controls as `/sandbox on` and `/sandbox off`. Successful toggles update only the statusbar, including the red host-access indicator when off; errors remain visible and re-enabling requires validated readiness. Thinking-level cycling remains on **Ctrl+,**.
+
 `/sandbox` opens a status-and-actions menu with built-in selection and path-input dialogs. The menu and subcommands use the same trusted services. The menu offers only the opposite-mode action: `Turn sandbox off — host access` when on, or `Turn sandbox on` when off.
 
 | Command | Effect |
@@ -374,7 +376,7 @@ Denied filesystem access does not trigger automatic once/session permission prom
 
 CAUTION: If you do not accept host-user access, keep sandboxing on. Core tools and user Bash can access host files, credentials, environment values, and Docker while sandboxing is off. Off mode grants no additional OS privileges.
 
-The explicit command authorizes the switch without another dialog. Pi displays an immediate warning and one persistent red `● sandbox: off — host access` indicator in the sandbox footer segment. At narrow widths, the footer preserves the off state before decorative content and the independent `[PLANNING]` marker.
+The explicit command authorizes the switch without another dialog. Successful switches emit no conversation notices or notification popups. Pi displays one persistent red `● sandbox: off — host access` indicator in the sandbox footer segment. At narrow widths, the footer preserves the off state before decorative content and the independent `[PLANNING]` marker.
 
 Controller health remains separate from execution mode. Healthy or failed controller polling must not replace the red off indicator. When on, the indicator is green `● sandbox: on` only if the controller is healthy and execution is not blocked. Blocked or failed states show red `◌ sandbox: on — blocked` or `◌ sandbox: on — failed`. Starting, restarting, and stopped states use warning colors. Sidecar identifiers and detailed diagnostics remain in `/sandbox status`.
 

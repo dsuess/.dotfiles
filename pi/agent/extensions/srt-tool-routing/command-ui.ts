@@ -19,7 +19,7 @@ export interface SandboxCommandStatus extends SandboxCommandMessage {
 export interface SandboxCommandActions {
   status(ctx: ExtensionContext): Promise<SandboxCommandStatus>;
   listGrants(ctx: ExtensionContext): Promise<SandboxCommandMessage>;
-  setMode(mode: "on" | "off", ctx: ExtensionContext): Promise<SandboxCommandMessage>;
+  setMode(mode: "on" | "off", ctx: ExtensionContext): Promise<void>;
   addGrant(access: "ro" | "rw", path: string, ctx: ExtensionContext): Promise<SandboxCommandMessage>;
   removeGrant(path: string, ctx: ExtensionContext): Promise<SandboxCommandMessage>;
   reloadGrants(ctx: ExtensionContext): Promise<SandboxCommandMessage>;
@@ -97,7 +97,7 @@ export function createSandboxCommand(actions: SandboxCommandActions): Pick<Regis
       case "status": result = await actions.status(ctx); break;
       case "list": result = await actions.listGrants(ctx); break;
       case "help": result = { message: SANDBOX_HELP }; break;
-      case "on": case "off": result = await actions.setMode(command.kind, ctx); break;
+      case "on": case "off": await actions.setMode(command.kind, ctx); return;
       case "add": result = await actions.addGrant(command.access, command.path, ctx); break;
       case "remove": result = await actions.removeGrant(command.path, ctx); break;
       case "reload": result = await actions.reloadGrants(ctx); break;

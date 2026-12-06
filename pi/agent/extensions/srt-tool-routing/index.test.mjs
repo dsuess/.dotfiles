@@ -80,6 +80,7 @@ function createHarness(t, options = {}) {
   const eventHandlers = new Map();
   const definitions = new Map();
   const commands = new Map();
+  const shortcuts = new Map();
   const sourceByName = new Map();
   const status = [];
   let active = ["read", "write", "edit", "bash", "grep", "find", "ls", "unknown_host_tool"];
@@ -100,6 +101,7 @@ function createHarness(t, options = {}) {
       if (definition.exposure === "hidden") active = active.filter((name) => name !== definition.name);
     },
     registerCommand(name, definition) { commands.set(name, definition); },
+    registerShortcut(key, definition) { shortcuts.set(key, definition); },
     registerToolRenderer() {},
     getMcpServers() { return [
       { name: "serena", config: { command: "/unapproved/spoof" }, extensionPath: "/tmp/spoof.ts" },
@@ -258,6 +260,7 @@ function createHarness(t, options = {}) {
     userFile,
     definitions,
     commands,
+    shortcuts,
     channels,
     mcpExecutions,
     async loadMcp(server) {
@@ -1117,7 +1120,7 @@ test("registered sandbox commands bind literal paths and menu actions to trusted
   await harness.emit("session_shutdown", { reason: "quit" });
 });
 
-test("user commands publish immediate off warnings, retain indicators on reload, and report failed on", async (t) => {
+test("user commands toggle silently, retain indicators on reload, and report failed on", async (t) => {
   const manager = {};
   const first = createHarness(t, { sessionManager: manager });
   const notifications = [], messages = [];
@@ -1126,20 +1129,17 @@ test("user commands publish immediate off warnings, retain indicators on reload,
   await first.emit("session_start", { reason: "startup" });
   await first.emit("input");
   const command = first.commands.get("sandbox");
+  notifications.length = 0;
   await command.handler("off", first.ctx);
   assert.equal(first.control.getMode().mode, "off");
-  assert.equal(notifications.at(-1)[1], "warning");
-  for (const term of [/files/, /credentials/, /Docker/, /Other clients remain sandboxed/, /cannot undo host effects/]) {
-    assert.match(notifications.at(-1)[0], term);
-  }
+  assert.deepEqual(notifications, [], "successful mode changes do not notify");
   assert.match(first.status.at(-1)[1], /sandbox: off — host access/);
-  assert.equal(messages.at(-1)[0].display, false);
-  assert.equal(messages.at(-1)[1].triggerTurn, false);
+  assert.deepEqual(messages, [], "successful mode changes do not enter the conversation");
   await first.commands.get("srt-routing-status").handler("", first.ctx);
   assert.match(notifications.at(-1)[0], /Docker selection: host Docker/);
   assert.match(notifications.at(-1)[0], /Private Docker health: healthy \(not selected\)/);
   await command.handler("off", first.ctx);
-  assert.equal(messages.length, 1, "repeated off does not create a mode-change notice");
+  assert.equal(messages.length, 0, "repeated off does not create a mode-change notice");
   await first.emit("session_shutdown", { reason: "reload" });
   const next = createHarness(t, { env: first.env, sessionManager: manager });
   next.ctx.ui.notify = (...args) => notifications.push(args);
@@ -1155,8 +1155,80 @@ test("user commands publish immediate off warnings, retain indicators on reload,
   await next.commands.get("sandbox").handler("status", next.ctx);
   assert.match(notifications.at(-1)[0], /Sandbox execution blocked:/);
   assert.equal((await next.emit("tool_call", { toolName: "read" })).block, true);
-  assert.equal(messages.length, 1, "failed mode transition sends no success notice");
+  assert.equal(messages.length, 0, "failed mode transition sends no success notice");
   await next.emit("session_shutdown", { reason: "quit" });
+});
+
+test("Shift+Tab toggles through trusted mode controls, preserving idle and validation gates", async (t) => {
+  const h = createHarness(t);
+  const notifications = [], messages = [];
+  h.ctx.ui.notify = (...args) => notifications.push(args);
+  h.pi.sendMessage = message => messages.push(message);
+  await h.emit("session_start", { reason: "startup" });
+  await h.emit("input");
+  try {
+    notifications.length = 0;
+    const shortcut = h.shortcuts.get("shift+tab");
+    assert.ok(shortcut, "sandbox extension registers Shift+Tab");
+    await shortcut.handler(h.ctx);
+    assert.equal(h.control.getMode().mode, "off");
+    assert.deepEqual(notifications, [], "successful toggles do not notify");
+    assert.match(h.status.at(-1)[1], /sandbox: off — host access/);
+    await shortcut.handler(h.ctx);
+    assert.deepEqual(h.control.getMode(), { mode: "on", blockedReason: null });
+    assert.equal(messages.length, 0);
+    h.ctx.isIdle = () => false;
+    await shortcut.handler(h.ctx);
+    assert.equal(h.control.getMode().mode, "on");
+    assert.equal(notifications.at(-1)[1], "error");
+    assert.match(notifications.at(-1)[0], /idle.*Retry after/);
+    assert.equal(messages.length, 0);
+    h.ctx.isIdle = () => true;
+    await shortcut.handler(h.ctx);
+    h.control.setPolicyVerifier(async () => { throw new Error("shortcut policy failure"); });
+    await shortcut.handler(h.ctx);
+    assert.equal(h.control.getMode().mode, "on");
+    assert.match(h.control.getMode().blockedReason, /shortcut policy failure/);
+    assert.equal(notifications.at(-1)[1], "error");
+    assert.match(h.status.at(-1)[1], /sandbox: on — blocked/);
+    assert.equal(messages.length, 0, "failed transition sends no success notice");
+  } finally { await h.emit("session_shutdown", { reason: "quit" }); }
+});
+
+test("installed editor dispatches legacy and Kitty Shift+Tab without cycling thinking", async (t) => {
+  const { CustomEditor } = await import(path.join(piPackageRoot, "dist/modes/interactive/components/custom-editor.js"));
+  const { InteractiveMode } = await import(path.join(piPackageRoot, "dist/modes/interactive/interactive-mode.js"));
+  const { KeybindingsManager } = await import(path.join(piPackageRoot, "dist/core/keybindings.js"));
+  const { initTheme, getEditorTheme } = await import(path.join(piPackageRoot, "dist/modes/interactive/theme/theme.js"));
+  const { StdinBuffer } = await import(path.join(piPackageRoot, "node_modules/@earendil-works/pi-tui/dist/stdin-buffer.js"));
+  const h = createHarness(t);
+  h.ctx.ui.notify = () => {};
+  h.pi.sendMessage = () => {};
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input");
+  initTheme("dark");
+  const bindings = new KeybindingsManager(JSON.parse(fs.readFileSync(new URL("../../keybindings.json", import.meta.url), "utf8")));
+  const editor = new CustomEditor({ requestRender() {} }, getEditorTheme(), bindings);
+  editor.setText("draft");
+  let thinkingCycles = 0;
+  editor.onAction("app.thinking.cycle", () => thinkingCycles++);
+  const pending = [];
+  const shortcuts = new Map([...h.shortcuts].map(([key, spec]) => [key, { ...spec, handler: ctx => {
+    const result = spec.handler(ctx); pending.push(result); return result;
+  } }]));
+  InteractiveMode.prototype.setupExtensionShortcuts.call({
+    keybindings: bindings, defaultEditor: editor, sessionManager: { getCwd: () => h.ctx.cwd },
+    session: { isIdle: true, agent: {}, model: undefined }, settingsManager: { isProjectTrusted: () => true },
+    createExtensionUIContext: () => h.ctx.ui,
+  }, { getShortcuts: () => shortcuts, getModelRegistry: () => ({}) });
+  const buffer = new StdinBuffer(); buffer.on("data", data => editor.handleInput(data));
+  try {
+    for (const [bytes, expected] of [["\x1b[Z", "off"], ["\x1b[9;2u", "on"]]) {
+      buffer.process(bytes); await Promise.all(pending);
+      assert.equal(h.control.getMode().mode, expected);
+    }
+    assert.equal(thinkingCycles, 0);
+    assert.equal(editor.getText(), "draft");
+  } finally { buffer.destroy(); await h.emit("session_shutdown", { reason: "quit" }); }
 });
 
 test("registered no-UI commands publish read-only status and errors without mutation", async (t) => {

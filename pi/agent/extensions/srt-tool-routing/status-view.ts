@@ -1,7 +1,6 @@
 import type { SandboxLifecycleEvent } from "./events.ts";
 
 export const SANDBOX_OFF_LABEL = "OFF — host access";
-export const SANDBOX_OFF_WARNING = "Sandbox OFF — host access. Tools can access host-user files, credentials, and Docker with your OS permissions. Other clients remain sandboxed. Sandbox ON affects future operations only. It cannot undo host effects or stop escaped background processes.";
 
 function text(value: unknown, fallback = "unknown"): string {
   return typeof value === "string" && value ? value : fallback;

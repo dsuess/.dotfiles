@@ -1,4 +1,4 @@
-import { PREPARATION_EVENT, preparationLabel } from "./srt-tool-routing/preparation.mjs";
+import { PREPARATION_EVENT } from "./srt-tool-routing/preparation.mjs";
 /**
  * Rich Statusbar Extension — Catppuccin Mocha Powerline
  *
@@ -119,6 +119,9 @@ function gaugeIcon(pct: number | undefined): string {
 	return GAUGE.full;
 }
 
+// Use the lower three Braille dot rows to sit closer to the text baseline.
+const SPINNER = ["⠖", "⠲", "⢲", "⢰", "⣰", "⣠", "⣄", "⣆", "⡆", "⡖"];
+
 const I = {
 	dir: "\uf07b",   //
 	model: "\uf85a", // 󰚩
@@ -129,17 +132,66 @@ const I = {
 
 export default function (pi: ExtensionAPI) {
 	const preparationStates = new Map<string, string>();
-	let preparationText = "";
+	let preparationActive = false;
+	let agentActive = false;
+	let startingContext: ExtensionContext | undefined;
+	let promptDepth = 0;
 	let retired = false;
+	let frame = 0;
+	let timer: ReturnType<typeof setInterval> | undefined;
+	let requestFooterRender: (() => void) | undefined;
+	const stopTimer = () => {
+		if (timer !== undefined) clearInterval(timer);
+		timer = undefined;
+	};
+	// Pi does not emit agent_settled when run preparation itself throws.
+	const reconcileStartingRun = () => {
+		if (!startingContext?.isIdle()) return false;
+		agentActive = false; startingContext = undefined;
+		preparationStates.delete("prompt"); refreshPreparation();
+		return true;
+	};
+	const updateActivity = () => {
+		// While a question is open, retain this one timer only to detect a failed pre-agent start.
+		if (!retired && requestFooterRender && ((!promptDepth && (agentActive || preparationActive)) || startingContext)) {
+			if (timer === undefined) {
+				const render = requestFooterRender;
+				const handle = setInterval(() => {
+					if (retired || timer !== handle || requestFooterRender !== render) return;
+					if (reconcileStartingRun()) { updateActivity(); return; }
+					if (promptDepth) return;
+					frame = (frame + 1) % SPINNER.length;
+					render();
+				}, 100);
+				timer = handle;
+			}
+		} else stopTimer();
+		requestFooterRender?.();
+	};
+	const refreshPreparation = () => {
+		preparationActive = [...preparationStates].some(([key, value]) =>
+			(key === "prompt" && ["waiting", "waiting for Git", "waiting for MCP", "checkpoint", "model handoff"].includes(value)) ||
+			(key === "git" && value === "discovering") ||
+			(key === "sandbox" && value === "starting") ||
+			(key === "mcp" && value.split(" + ").some(part => part === "starting" || part === "connecting")));
+	};
 	pi.events.on(PREPARATION_EVENT, ({ owner, state }: { owner: string; state: string | null }) => {
 		if (retired) return;
 		if (state) preparationStates.set(owner, state); else preparationStates.delete(owner);
-		const next = preparationLabel(preparationStates);
-		if (next === preparationText) return;
-		preparationText = next;
-		requestFooterRender?.();
+		refreshPreparation();
+		updateActivity();
 	});
-	pi.on("session_shutdown", () => { retired = true; preparationStates.clear(); preparationText = ""; });
+	pi.on("before_agent_start", (_event, ctx) => { if (!retired) { agentActive = true; startingContext = ctx; updateActivity(); } });
+	pi.on("agent_start", () => { if (!retired) { agentActive = true; startingContext = undefined; updateActivity(); } });
+	pi.on("ui_prompt_start", () => { if (!retired) { promptDepth++; updateActivity(); } });
+	pi.on("ui_prompt_end", () => { if (!retired) { promptDepth = Math.max(0, promptDepth - 1); if (!promptDepth) reconcileStartingRun(); updateActivity(); } });
+	pi.on("session_shutdown", () => {
+		retired = true;
+		stopTimer();
+		requestFooterRender = undefined;
+		preparationStates.clear(); preparationActive = false;
+		agentActive = false; startingContext = undefined; promptDepth = 0;
+	});
 	let currentModelId: string | undefined;
 	let contextDisplay = selectContextDisplay(undefined);
 	let totalCost = 0;
@@ -154,9 +206,9 @@ export default function (pi: ExtensionAPI) {
 		requestFooterRender?.();
 	};
 	let sandboxLifecycle: SandboxLifecycleEvent | undefined;
-	let requestFooterRender: (() => void) | undefined;
 
 	pi.events.on(SANDBOX_LIFECYCLE_EVENT, (data) => {
+		if (retired) return;
 		sandboxLifecycle = data as SandboxLifecycleEvent;
 		requestFooterRender?.();
 	});
@@ -168,29 +220,39 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("model_select", (event, ctx) => {
+		if (retired) return;
 		currentModelId = event.model.id;
 		refresh(ctx);
 	});
 
 	// message_end precedes persistence. Read finalized state at subsequent boundaries,
 	// never from streaming updates or render(). Rebuild cost to avoid branch drift.
-	for (const event of ["turn_start", "turn_end", "agent_end", "agent_settled", "session_compact", "session_tree"] as const) {
-		pi.on(event, (_event, ctx) => refresh(ctx));
+	for (const event of ["turn_start", "turn_end", "agent_end", "session_compact", "session_tree"] as const) {
+		pi.on(event, (_event, ctx) => { if (!retired) refresh(ctx); });
 	}
+	pi.on("agent_settled", (_event, ctx) => {
+		if (retired) return;
+		agentActive = false; startingContext = undefined;
+		preparationStates.delete("prompt");
+		refreshPreparation();
+		refresh(ctx); updateActivity();
+	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		retired = false;
 		currentModelId = ctx.model?.id;
 		refresh(ctx);
+		ctx.ui.setWorkingVisible(false);
 		ctx.ui.setFooter((tui, _theme, footerData) => {
-			const renderFooter = () => tui.requestRender();
+			const renderFooter = () => { if (!retired && requestFooterRender === renderFooter) tui.requestRender(); };
 			requestFooterRender = renderFooter;
+			updateActivity();
 			const unsub = footerData.onBranchChange(renderFooter);
 
 			return {
 				dispose: () => {
 					unsub?.();
-					if (requestFooterRender === renderFooter) requestFooterRender = undefined;
+					if (requestFooterRender === renderFooter) { requestFooterRender = undefined; stopTimer(); }
 				},
 				invalidate() {},
 				render(width: number): string[] {
@@ -239,17 +301,23 @@ export default function (pi: ExtensionAPI) {
 					line += sep(P.surface0, P.crust) + R;
 
 					const safeWidth = Math.max(0, width);
+					const sandboxOff = compact && sandboxLifecycle?.mode === "off";
+					// The host-access warning takes priority over the right-hand activity slot.
+					const slotWidth = sandboxOff && safeWidth < visibleWidth(compact.label) + 3
+						? 0 : Math.min(3, safeWidth);
+					const contentWidth = safeWidth - slotWidth;
 					// Keep off authority visible when the ordinary segment would be clipped.
-					if (compact && sandboxLifecycle?.mode === "off" &&
-						safeWidth < beforeSandboxWidth + visibleWidth(sandboxSegment)) {
-						const label = safeWidth >= visibleWidth(compact.label) ? compact.label
-							: safeWidth >= visibleWidth("sandbox: off") ? "sandbox: off" : "off";
+					if (sandboxOff && contentWidth < beforeSandboxWidth + visibleWidth(sandboxSegment)) {
+						const label = contentWidth >= visibleWidth(compact.label) ? compact.label
+							: contentWidth >= visibleWidth("sandbox: off") ? "sandbox: off" : "off";
 						line = R + cf(P.red, label) + R + " " + line.replace(sandboxSegment, "");
-						if (safeWidth < visibleWidth(label)) {
-							return [truncateToWidth(line, safeWidth, ""), ...(preparationText ? [truncateToWidth(preparationText, safeWidth, "")] : [])];
-						}
 					}
-					return [truncateToWidth(line, safeWidth, ""), ...(preparationText ? [truncateToWidth(preparationText, safeWidth, "")] : [])];
+					line = truncateToWidth(line, contentWidth, "");
+					// Reserve the right-aligned slot while idle so status segments never shift.
+					const activity = promptDepth || agentActive || preparationActive
+						? cf(P.lavender, ` ${SPINNER[frame]} `) + R : "   ";
+					return [line + R + " ".repeat(contentWidth - visibleWidth(line)) +
+						truncateToWidth(activity, slotWidth, "")];
 				},
 			};
 		});

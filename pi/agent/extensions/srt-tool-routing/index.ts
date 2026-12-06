@@ -25,8 +25,8 @@ import {
   SANDBOX_LIFECYCLE_EVENT,
   type SandboxLifecycleEvent,
 } from "./events.ts";
-import { compactSandboxStatus, formatSandboxStatus, formatSandboxGrants, SANDBOX_OFF_LABEL, SANDBOX_OFF_WARNING } from "./status-view.ts";
-import { createSandboxCommand, type SandboxCommandMessage } from "./command-ui.ts";
+import { compactSandboxStatus, formatSandboxStatus, formatSandboxGrants, SANDBOX_OFF_LABEL } from "./status-view.ts";
+import { createSandboxCommand, type SandboxCommandActions, type SandboxCommandMessage } from "./command-ui.ts";
 import {
   createModeBashOperations,
   SRT_ROUTING_BUILTIN_NAMES,
@@ -802,31 +802,37 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       message: `${message}\n${formatSandboxGrants(status)}${control.getMode().mode === "off" ? "\nOFF — host access; sandbox grants are not enforced while off." : ""}`,
       level: status.refreshNeeded || control.getMode().mode === "off" ? "warning" : "info",
     });
-    pi.registerCommand("sandbox", createSandboxCommand({
+    const sandboxActions: SandboxCommandActions = {
       status: statusAction,
       listGrants: async (ctx) => {
         const status = await readStatus(ctx, true);
         return grantResult(status, "Configured and effective sandbox grants:");
       },
       setMode: async (next, ctx) => {
-        const before = control.getMode().mode;
         try {
           await control.setMode(next, ctx);
         } finally {
           // Also publish a failed re-enable's blocked state. Health never grants authority.
           emitLifecycle(lifecycleFromStatus(connectedStatus), ctx);
         }
-        if (before !== next) pi.sendMessage({
-          customType: "sandbox-mode", display: false,
-          content: `Sandbox execution mode is now ${next === "off" ? "OFF (host-user access)" : "ON (sandboxed)"} for this conversation. This notice describes mode. It does not authorize mode changes.`,
-        }, { triggerTurn: false });
-        return next === "off" ? { message: SANDBOX_OFF_WARNING, level: "warning" } : { message: "Sandbox ON — future operations use the validated sandbox policy. Prior host effects are unchanged." };
       },
       addGrant: async (access, pathname, ctx) => { await startReadiness(ctx); return grantResult(await control.getPolicyService().addGrant(access, pathname, ctx), "Saved and activated grants for this client. Other active clients keep their snapshots."); },
       removeGrant: async (pathname, ctx) => { await startReadiness(ctx); return grantResult(await control.getPolicyService().removeGrant(pathname, ctx), "Removed configured grant and activated this client's policy. Derived access is unchanged."); },
       reloadGrants: async (ctx) => { await startReadiness(ctx); return grantResult(await control.getPolicyService().reloadGrants(ctx), "Reloaded saved grants for this client; controller unchanged."); },
       report,
-    }));
+    };
+    pi.registerCommand("sandbox", createSandboxCommand(sandboxActions));
+    pi.registerShortcut("shift+tab", {
+      description: "Toggle sandbox for this conversation",
+      handler: async (ctx) => {
+        try {
+          const next = control.getMode().mode === "on" ? "off" : "on";
+          await sandboxActions.setMode(next, ctx);
+        } catch (error) {
+          report({ message: error instanceof Error ? error.message : String(error), level: "error" }, ctx);
+        }
+      },
+    });
 
     pi.registerCommand("srt-routing-status", {
       description: "Show execution mode and shared controller status",

@@ -79,6 +79,7 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
       active.push(definition.name);
     },
     registerCommand(name, definition) { commands.set(name, definition); },
+    registerShortcut() {},
     sendMessage(message) { messages.push(message); },
     getActiveTools: () => [...active],
     setActiveTools(names) { active = [...names]; },
@@ -129,6 +130,7 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
       theme: { fg: (color, value) => { colors.push(color); return value; } },
       setStatus: (...args) => statusCalls.push(args),
       async select(_title, options) { menus.push(options); return undefined; },
+      setWorkingVisible() {},
       setFooter(factory) { footerFactory = factory; },
       notify(...args) { notifications.push(args); },
     },
@@ -211,7 +213,7 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
   assert.match(statusCalls.at(-1)[1], /● sandbox: off — host access/);
   assert.doesNotMatch(footer.render(200).join("\n"), /srt:ready|srt:vm/);
   assert.equal(colors.at(-1), "error");
-  assert.match(notifications.find(([message]) => message.startsWith("Sandbox OFF"))[0], /host-user files, credentials, and Docker/);
+  assert.ok(notifications.every(([message]) => !message.startsWith("Sandbox OFF")));
   assert.equal((footer.render(200).join("\n").match(/sandbox: off/g) ?? []).length, 1);
   assert.doesNotMatch(footer.render(200).join("\n"), /OFF — host access/);
   controller.health = "failed";
@@ -224,8 +226,7 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
   await commands.get("sandbox").handler("on", ctx);
   assert.match(footer.render(200).join("\n"), /● sandbox: on/);
   assert.doesNotMatch(footer.render(200).join("\n"), /\[PLANNING\]/);
-  assert.equal(messages.at(-1).customType, "sandbox-mode");
-  assert.match(messages.at(-1).content, /does not authorize/);
+  assert.deepEqual(messages, [], "mode changes do not enter the conversation");
 
   for (const handler of handlers.get("session_shutdown") ?? []) {
     await handler({ reason: "quit" }, ctx);
