@@ -6,6 +6,8 @@ Status: agreed design. Implementation lives only on `feature/spec-driven-develop
 
 Use the routed parent by default when this branch is deployed; no test-only activation flag. Keep private role sessions, locks and checkpoints outside Stow and explicitly denied by SRT. Refuse same-checkout contention before agreement and suggest a separate Git worktree, never create one automatically. Verify parallel admission using actual linked Git worktrees. Exercise native private-state protection, ordinary requests, batched refinement, and restart after repair in disposable profiles. Existing configuration, merge, push and deployment are out of scope for this test run.
 
+The command-palette input fixture bypasses Pi’s constructor. Initialize its overlay registry so the existing Escape, selection and focus assertions exercise Pi 1.7’s real overlay teardown. Verify with the focused tests and the full deterministic gate; do not change production palette behavior.
+
 ### Qualification scope
 
 Use an isolated Pi 1.7 profile, separate temporary HOME and disposable Git fixture. Reuse `@shying/pi-graph@0.2.0`'s exported graph engine with a routed child executor; do not enable the package's default in-process agent nodes. Retain ephemeral public scouts. Qualify separate planner/worker Pi session IDs, fresh verifier contexts, bounded repair, the planner return edge, and deferred assumption questions. Use the existing Pi document confirmation for the exact spec: the installed `pi-tuicr` command reviews Git changes, not arbitrary spec revisions. No install, Stow, live settings edits or deployment for this branch.

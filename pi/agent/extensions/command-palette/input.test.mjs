@@ -28,6 +28,7 @@ function harness({ vimFirst = false } = {}) {
   const interactive = Object.create(InteractiveMode.prototype);
   interactive.ui = tui;
   interactive.extensionTerminalInputSubscriptions = new Set();
+  interactive.extensionOverlays = new Map();
   const ui = interactive.createExtensionUIContext();
   let editor, factory;
   ui.getEditorComponent = () => factory;
