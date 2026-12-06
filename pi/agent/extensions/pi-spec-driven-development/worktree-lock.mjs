@@ -11,9 +11,13 @@ export async function lockWorktree(privateDir, cwd) {
   const fd = await open(path.join(privateDir, `${key}.lock`), 'a+', 0o600);
   try {
     await new Promise((resolve, reject) => {
-      const child = spawn('/usr/bin/perl', ['-MFcntl=:flock', '-e', 'flock(STDIN, LOCK_EX | LOCK_NB) or exit 1'], { stdio: [fd.fd, 'ignore', 'ignore'] });
+      const child = spawn('/usr/bin/perl', ['-MFcntl=:flock', '-e', 'flock(STDIN, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 75 : 1)'], { stdio: [fd.fd, 'ignore', 'ignore'] });
       child.once('error', reject);
-      child.once('close', code => code === 0 ? resolve() : reject(new Error('Cannot lock checkout; another workflow may be active')));
+      child.once('close', (code, signal) => {
+        if (code === 0) resolve();
+        else if (code === 75) reject(new Error('Another spec workflow is using this checkout. Wait for it to finish, or use a separate Git worktree to run in parallel.'));
+        else reject(new Error(`Cannot acquire checkout lock (${signal ?? code})`));
+      });
     });
     return fd;
   } catch (error) { await fd.close(); throw error; }

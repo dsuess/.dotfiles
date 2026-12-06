@@ -4,7 +4,7 @@ Status: agreed design. Implementation lives only on `feature/spec-driven-develop
 
 ### Release checks
 
-Use the routed parent by default when this branch is deployed; no test-only activation flag. Keep private role sessions, locks and checkpoints outside Stow and explicitly denied by SRT. Exercise same-checkout exclusion, native private-state protection, ordinary requests, batched refinement, and restart after repair in disposable profiles. Existing configuration, merge, push and deployment are out of scope for this test run.
+Use the routed parent by default when this branch is deployed; no test-only activation flag. Keep private role sessions, locks and checkpoints outside Stow and explicitly denied by SRT. Refuse same-checkout contention before agreement and suggest a separate Git worktree, never create one automatically. Verify parallel admission using actual linked Git worktrees. Exercise native private-state protection, ordinary requests, batched refinement, and restart after repair in disposable profiles. Existing configuration, merge, push and deployment are out of scope for this test run.
 
 ### Qualification scope
 

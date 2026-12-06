@@ -28,6 +28,7 @@ export default function (pi: ExtensionAPI) {
     running = new AbortController();
     let lock;
     try {
+      lock = await lockWorktree(path.join(os.homedir(), '.pi/private-spec-runs/locks'), ctx.cwd);
       const { RecoveryStore } = await import('./recovery.ts');
       const { runAgreedSpec } = await import('./graph.ts');
       const binding = JSON.stringify([ctx.sessionManager.getSessionId(), ctx.cwd, models.planner, models.worker, models.verifier]);
@@ -37,7 +38,6 @@ export default function (pi: ExtensionAPI) {
       if (saved && saved.binding !== binding) throw new Error('Pending run is not owned by this session, checkout and model configuration');
       const spec = saved?.spec ?? (args.trim() || await ctx.ui.editor('Outcome, exclusions, and proof', ''));
       if (!spec?.trim() || (!saved && !await ctx.ui.confirm('Accept this spec and start local implementation?', spec))) return;
-      lock = await lockWorktree(path.join(os.homedir(), '.pi/private-spec-runs/locks'), ctx.cwd);
       const baseline = saved?.baseline ?? await inspectCandidate(ctx.cwd);
       const result = await runAgreedSpec(spec, async (role, prompt, session, signal) => {
         ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);

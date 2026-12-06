@@ -1,6 +1,6 @@
 # Spec-driven development: operation and qualification
 
-On a normal routed Pi launch, brainstorm the outcome in a saved conversation. For substantial changes, Pi can load `spec-driven-development` and present the exact draft. `/drive-with-spec` is the explicit alternative. No workflow child starts without agreement. Only one spec run may own a checkout at a time. Private workflow sessions and native checkpoints are stored under `~/.pi/private-spec-runs`, outside the Stow tree and denied to sandboxed tools. Production installation/deployment remains a separate host operation.
+On a normal routed Pi launch, brainstorm the outcome in a saved conversation. For substantial changes, Pi can load `spec-driven-development` and present the exact draft. `/drive-with-spec` is the explicit alternative. No workflow child starts without agreement. Only one spec run may own a checkout at a time. Contention is reported before the approval dialog. For independent concurrent changes, start Pi at the roots of separate Git worktrees; Pi does not create them or transfer uncommitted changes for you. This lock coordinates workflow instances, not your editor or ordinary Pi sessions. Private workflow sessions and native checkpoints are stored under `~/.pi/private-spec-runs`, outside the Stow tree and denied to sandboxed tools. Production installation/deployment remains a separate host operation.
 
 From the feature worktree (not the deployed checkout), with the native Pi 1.7 executable:
 
@@ -29,3 +29,5 @@ Add `--restart --inject-defect` to kill the actual RPC parent at a confirmed ste
 To resume after a crash in the qualification profile: reopen the same Pi conversation and run `/drive-with-spec` with no arguments. Pi must already have saved a real conversation before the first launch. A pending operation, different model binding, or changed checkout is a stop, not a retry. No separate audit database is used. Use `--automatic` for the natural-language path (no command): the parent must read the skill, present a draft for exact acceptance, and finish the workflow. The dirty checkout fixture preserves staged, unstaged and untracked user work. A claimed observation must cite an actual verifier command; semantic coverage of the accepted spec still requires reviewer judgment. A passing fixture does not establish live behavior for arbitrary repositories.
 
 `--routine` verifies that an explanation does not load the skill or start a workflow. `--refine` leaves two behaviors provisional, answers both at one refinement checkpoint, and checks all four resulting CLI examples.
+
+`--linked` runs the live example in a linked Git worktree rather than the main checkout.

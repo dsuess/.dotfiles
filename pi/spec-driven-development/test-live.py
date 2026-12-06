@@ -24,7 +24,7 @@ models = [m for m in source['models'] if m['id'] in ids]
 assert {m['id'] for m in models} == ids
 provider = {k: source[k] for k in ('baseUrl', 'api')}
 provider.update(models=models, apiKey='!' + shlex.join(['env', f'HOME={Path.home()}', harness, 'token']))
-flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart', '--automatic', '--routine', '--refine'}, flags
+flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart', '--automatic', '--routine', '--refine', '--linked'}, flags
 automatic = '--automatic' in flags
 routine = '--routine' in flags
 refine = '--refine' in flags
@@ -83,6 +83,10 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     def git(*args):
         return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@invalid', '-c', 'commit.gpgSign=false', *args], cwd=cwd, env=env)
     git('init', '-q'); (cwd / 'greet.js').write_text('console.log("Hello!");\n'); git('add', 'greet.js', '.agents'); git('commit', '-qm', 'baseline')
+    if '--linked' in flags:
+        linked = home / 'linked-fixture'
+        git('worktree', 'add', '--quiet', '--detach', str(linked), 'HEAD')
+        cwd = linked
     (cwd / 'user-notes.txt').write_text('staged\n'); git('add', 'user-notes.txt')
     (cwd / 'user-notes.txt').write_text('unstaged\n'); (cwd / 'untracked.txt').write_text('mine\n')
     initial_status = git('status','--short')
