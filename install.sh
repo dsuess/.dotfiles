@@ -235,6 +235,27 @@ stow_or_warn() {
     return 0
 }
 
+deploy_pi_config() {
+    # Stow scans the filesystem, not Git. Skip Pi runtime state and do not
+    # stow individual node_modules directories into existing config trees.
+    local -a ignores=(
+        '--ignore=^agent/(git|npm|install|sessions|auth\.json|models-store\.json)$'
+        '--ignore=(^|/)node_modules$'
+    )
+    local target="$HOME/.pi/agent"
+    # Keep host-generated provider configuration; still deploy our defaults on
+    # machines without one. Never adopt or delete a conflicting provider file.
+    if [[ -f "$target/models.json" && ! -L "$target/models.json" ]]; then
+        ignores+=('--ignore=^agent/models\.json$')
+    fi
+    # Some hosts already have an absolute link to this exact settings file.
+    # Stow does not recognize that spelling as its own relative link.
+    if [[ -L "$target/settings.json" && "$target/settings.json" -ef "$SCRIPT_DIR/pi/agent/settings.json" ]]; then
+        ignores+=('--ignore=^agent/settings\.json$')
+    fi
+    stow "$@" "${ignores[@]}" -d "$SCRIPT_DIR" -t "$HOME/.pi" pi
+}
+
 deploy_ketch_config() {
     local legacy_dir="$HOME/.config/ketch"
     local config_dir="$legacy_dir"
@@ -301,7 +322,7 @@ cmd_config() {
     stow_or_warn agents -t ~/.agents/
     stow_or_warn opencode -t ~/.config/opencode/
     stow_or_warn codex -t ~/.codex/
-    stow_or_warn pi -t ~/.pi/
+    deploy_pi_config
     stow_or_warn uv -t ~/.config/uv
     stow_or_warn tuicr -t ~/.config/tuicr
     stow_or_warn herdr -t ~/.config/herdr
@@ -310,9 +331,16 @@ cmd_config() {
 
     # Install npm dependencies for pi extensions that need them (skip if no npm)
     if command -v node >/dev/null 2>&1; then
+        local pkg source_pkg dir
         for pkg in ~/.pi/agent/extensions/*/package.json ~/.pi/agent/packages/*/package.json; do
             if [[ -f "$pkg" ]]; then
-                dir="$(cd -P "$(dirname "$pkg")" && pwd)"
+                source_pkg="$SCRIPT_DIR/pi/${pkg#"$HOME/.pi/"}"
+                if [[ "$pkg" -ef "$source_pkg" ]]; then
+                    # Node resolves Stow-linked modules from their source tree.
+                    dir="$(dirname "$source_pkg")"
+                else
+                    dir="$(cd -P "$(dirname "$pkg")" && pwd)"
+                fi
                 echo "📦 Installing npm deps in $dir"
                 if [[ -f "$dir/package-lock.json" ]]; then
                     (cd "$dir" && npm ci --omit=dev --ignore-scripts)
@@ -337,7 +365,7 @@ cmd_config() {
     echo "📦 Installing Pi SRT runtime"
     mkdir -p ~/.cache/pi-srt/npm
     (
-        cd ~/.pi/sandbox
+        cd "$SCRIPT_DIR/pi/sandbox"
         npm_config_cache=~/.cache/pi-srt/npm npm ci --omit=dev --ignore-scripts
         node apply-srt-workspace-write-patch.mjs
         if command -v sbx >/dev/null 2>&1; then
