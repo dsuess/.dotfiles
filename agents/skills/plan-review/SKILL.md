@@ -8,8 +8,7 @@ description: >-
 
 # Plan Review Annotations
 
-This skill handles Claude Code plan files only. Pi specification feedback uses
-`spec-review`; do not apply this marker protocol to ordinary anchored comments.
+This skill handles Claude Code plan files only. Do not apply this marker protocol to ordinary anchored comments on Pi specifications.
 
 When reviewing a plan, the user marks up the plan text with two kinds of inline annotation. This skill
 defines exactly how to interpret them. The whole point is that the user's feedback lives as plain text

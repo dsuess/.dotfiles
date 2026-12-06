@@ -518,3 +518,17 @@ test("bounds model-visible output and securely retains the complete answer when 
 		await rm(tmpRoot, { recursive: true, force: true });
 	}
 });
+
+test("only private workflow children can select a host-owned Pi session ID", async () => {
+	const proc = new FakeProcess();
+	const id = '48ac3322-de1e-4e4a-8981-856aa7186510';
+	await runSubagent(baseOptions(), { baseEnv: { PI_SRT_ROUTING: '1' }, workflowSessionId: id,
+		spawnImpl(_command, args) {
+			assert.ok(!args.includes('--no-session'));
+			assert.equal(args[args.indexOf('--session-id') + 1], id);
+			assert.ok(args.includes('--no-builtin-tools'));
+			queueMicrotask(() => emitAndClose(proc, [assistant({ text: 'ok' })]));
+			return proc;
+		},
+	});
+});

@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Evidence-based code or PR review covering correctness, regressions, security, scope and minimality. Use when the user asks for code review or PR feedback. For scheduler verification against an agreed spec, use spec-verify instead.
+description: Evidence-based code or PR review covering correctness, regressions, security, scope and minimality. Use when the user asks for code review or PR feedback. Not for unattended verification against an agreed spec.
 ---
 
 # Code Review
