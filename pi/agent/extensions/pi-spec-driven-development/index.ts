@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectCandidate } from './candidate.mjs';
 import { runSubagent } from '../subagent/runtime.js';
@@ -14,18 +14,29 @@ export default function (pi: ExtensionAPI) {
     async handler(args, ctx) {
       if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive test session');
       if (process.env.PI_SRT_ROUTING !== '1' || !process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd) throw new Error('A ready routed fixture workspace is required');
-      const spec = args.trim() || await ctx.ui.editor('Outcome, exclusions, and proof', '');
-      if (!spec?.trim()) return;
       const models = JSON.parse(await readFile(path.join(process.env.PI_CODING_AGENT_DIR!, 'workflow-models.json'), 'utf8'));
       for (const role of ['planner','worker','verifier']) {
         const id = models[role] ?? '', slash = id.indexOf('/');
         if (slash < 1 || !ctx.modelRegistry.find(id.slice(0, slash), id.slice(slash + 1))) throw new Error(`Missing ${role} model: ${id}`);
       }
-      if (!await ctx.ui.confirm('Accept this exact spec for the test checkout?', spec)) return;
-      const { runAgreedSpec } = await import('./graph.ts');
+      const sessionFile = ctx.sessionManager.getSessionFile();
+      if (!sessionFile || !await access(sessionFile).then(() => true, () => false)) throw new Error('Start the spec conversation in a saved Pi session before running the workflow; temporary or empty sessions cannot recover.');
+      const marker = 'spec-driven-development:run';
+      const previous = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === marker);
+      const runId = previous?.type === 'custom' ? (previous.data as any)?.runId : undefined;
+      if (runId && args.trim()) throw new Error('This session has a pending run. Use /drive-with-spec without arguments to recover it.');
       running = new AbortController();
       try {
-        const baseline = await inspectCandidate(ctx.cwd);
+        const { RecoveryStore } = await import('./recovery.ts');
+        const { runAgreedSpec } = await import('./graph.ts');
+        const binding = JSON.stringify([ctx.sessionManager.getSessionId(), ctx.cwd, models.planner, models.worker, models.verifier]);
+        const fingerprint = async () => (await inspectCandidate(ctx.cwd)).fingerprint;
+        const store = new RecoveryStore(path.join(process.env.PI_CODING_AGENT_DIR!, 'spec-driven-development/runs'), binding, fingerprint);
+        const saved = runId ? (await store.load(runId)).snapshot.state.input as any : undefined;
+        if (saved && saved.binding !== binding) throw new Error('Pending run is not owned by this session, checkout and model configuration');
+        const spec = saved?.spec ?? (args.trim() || await ctx.ui.editor('Outcome, exclusions, and proof', ''));
+        if (!spec?.trim() || (!saved && !await ctx.ui.confirm('Accept this exact spec for the test checkout?', spec))) return;
+        const baseline = saved?.baseline ?? await inspectCandidate(ctx.cwd);
         const result = await runAgreedSpec(spec, async (role, prompt, session, signal) => {
           ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);
           const allowed = role === 'planner' ? ['read','grep','find','ls'] : role === 'worker' ? ['read','grep','find','ls','write','edit','bash'] : ['read','grep','find','ls','bash'];
@@ -46,7 +57,7 @@ export default function (pi: ExtensionAPI) {
           }, { workflowSessionId: session });
           if (r.details.model !== models[role] || r.details.outputTruncated) throw new Error(`Unexpected model or incomplete ${role} report`);
           if (before && before.fingerprint !== (await inspectCandidate(ctx.cwd)).fingerprint) throw new Error('Candidate changed during verification: proof discarded');
-          return { output: r.output, evidence };
+          return { output: r.output, evidence, fingerprint: before?.fingerprint };
         }, async ({spec: currentSpec, questions, summary}) => {
           const candidate = (await inspectCandidate(ctx.cwd)).fingerprint;
           const delta = await ctx.ui.editor(`Refine the spec together\n${summary}\n${questions.map((q,i) => `${i+1}. ${q}`).join('\n')}\nEnter all decisions as one amendment (Esc leaves the result provisional)`, '');
@@ -54,8 +65,11 @@ export default function (pi: ExtensionAPI) {
           if (!await ctx.ui.confirm('Agree to the amended outcome and proof?', `${currentSpec}\n\nClarification:\n${delta.trim()}`)) return;
           if (candidate !== (await inspectCandidate(ctx.cwd)).fingerprint) throw new Error('Workspace changed during refinement; stopped before resuming the writer');
           return delta;
-        }, running.signal);
+        }, running.signal, { store, runId, binding, baseline, fingerprint, onStart: id => {
+          if (id !== runId) pi.appendEntry(marker, { runId: id });
+        } });
         pi.sendMessage({ customType: 'spec-driven-development', content: `Test run: ${result.disposition}\n${result.summary}\n${[...(result.questions ?? []), ...(result.evidence ?? [])].join('\n')}`, display: true });
+        pi.appendEntry(marker, {runId: null});
       } finally { running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }
     },
   });

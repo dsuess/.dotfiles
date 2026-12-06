@@ -24,8 +24,9 @@ models = [m for m in source['models'] if m['id'] in ids]
 assert {m['id'] for m in models} == ids
 provider = {k: source[k] for k in ('baseUrl', 'api')}
 provider.update(models=models, apiKey='!' + shlex.join(['env', f'HOME={Path.home()}', harness, 'token']))
-inject = sys.argv[2:] == ['--inject-defect']
-assert not sys.argv[2:] or inject, 'optional flag: --inject-defect'
+flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart'}, flags
+inject = '--inject-defect' in flags
+restart = '--restart' in flags
 spec = 'Running node greet.js Ada should print Hello, Ada! on one line. With no argument it must still print Hello! on one line. No new CLI options, dependencies or other changes.'
 with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     home = Path(tmp).resolve()
@@ -40,6 +41,14 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     (sandbox / 'config.json').write_text('{"version":1,"filesystem":{"readOnly":[],"readWrite":[]}}')
     for ext in ['srt-tool-routing', 'pi-spec-driven-development']:
         shutil.copytree(root / 'pi/agent/extensions' / ext, profile / 'extensions' / ext, symlinks=True)
+    if restart:
+        # Test-only failpoint in the copied graph: kill the actual parent after
+        # the worker's graph step is checkpointed but before verifier dispatch.
+        graph = profile / 'extensions/pi-spec-driven-development/graph.ts'
+        hook = "onEvent: e => { if (e.type === 'graph_start')"
+        text = graph.read_text(); assert text.count(hook) == 1
+        graph.write_text("import {existsSync,writeFileSync} from 'node:fs';\n" + text.replace(hook,
+            "onEvent: e => { if(e.type === 'step_start' && e.scheduled?.includes('verifier') && !existsSync(process.env.HOME+'/killed')) { writeFileSync(process.env.HOME+'/killed','1'); process.kill(process.pid,'SIGKILL'); } if (e.type === 'graph_start')"))
     if inject:
         # Fault injection is confined to this temporary test profile. After the
         # first writer exits, put back the broken CLI. The verifier is not told.
@@ -65,15 +74,18 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     def git(*args):
         return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@invalid', '-c', 'commit.gpgSign=false', *args], cwd=cwd, env=env)
     git('init', '-q'); (cwd / 'greet.js').write_text('console.log("Hello!");\n'); git('add', 'greet.js'); git('commit', '-qm', 'baseline')
-    proc = subprocess.Popen(['/bin/sh', '-c', 'export PI_SRT_ROUTING_COLD_ROOT_PID=$$; exec "$@"', 'pi-test', pi,
-                             '--mode', 'rpc', '--no-session', '--no-builtin-tools', '--model', roles['planner']],
-                            cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
-    events = queue.Queue()
-    def read_output():
-        for line in proc.stdout:
-            events.put(json.loads(line))
-        events.put(None)
-    threading.Thread(target=read_output, daemon=True).start()
+    def launch():
+        proc = subprocess.Popen(['/bin/sh', '-c', 'export PI_SRT_ROUTING_COLD_ROOT_PID=$$; exec "$@"', 'pi-test', pi,
+                                 '--mode', 'rpc', '--session-id', 'qualification-parent', '--no-builtin-tools', '--model', roles['planner']],
+                                cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        events = queue.Queue()
+        def read_output():
+            for line in proc.stdout:
+                events.put(json.loads(line))
+            events.put(None)
+        threading.Thread(target=read_output, daemon=True).start()
+        return proc, events
+    proc, events = launch()
     def send(**msg):
         proc.stdin.write(json.dumps(msg) + '\n'); proc.stdin.flush()
     try:
@@ -82,15 +94,28 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
             time.sleep(.1)
         assert json.loads((home / 'ready').read_text())['ok'], 'SRT not ready'
         send(type='get_commands', id='discovery')
-        confirmed = 0; phases = []; deadline = time.monotonic() + 300
+        recovered = False; confirmed = 0; phases = []; deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             e = events.get(timeout=max(1, deadline-time.monotonic()))
+            if e is None and restart and not recovered and (home / 'killed').exists():
+                assert proc.wait(timeout=5) == -signal.SIGKILL
+                proc.stdin.close(); proc.stdout.close()
+                time.sleep(32)  # native graph checkpoint lease TTL; never break a live lease
+                (home / 'ready').unlink(missing_ok=True)
+                proc, events = launch(); recovered = True
+                ready_deadline = time.monotonic() + 30
+                while not (home / 'ready').exists() and time.monotonic() < ready_deadline: time.sleep(.1)
+                assert json.loads((home / 'ready').read_text())['ok']
+                send(type='get_commands', id='discovery'); continue
             assert e is not None, 'Pi exited before reporting'
             if e.get('type') == 'extension_error': raise RuntimeError(e.get('error', e.get('message')))
             if e.get('type') == 'response' and not e.get('success'):
                 raise RuntimeError(e.get('error'))
             if e.get('id') == 'discovery':
                 assert any(c['name'] == 'drive-with-spec' for c in e['data']['commands'])
+                if recovered: send(type='prompt', id='drive', message='/drive-with-spec')
+                else: send(type='prompt', id='brainstorm', message='We are drafting a spec. No tools or edits. Acknowledge in one sentence: ' + spec)
+            if e.get('type') == 'agent_end' and not confirmed and not phases:
                 send(type='prompt', id='drive', message='/drive-with-spec ' + spec)
             if e.get('type') == 'extension_ui_request':
                 if e['method'] == 'confirm':
@@ -112,6 +137,7 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
         else:
             raise TimeoutError('Workflow did not finish')
         assert confirmed == 1 and phases[:2] == ['Spec: planner', 'Spec: worker'] and phases[-1] == 'Spec: verifier', phases
+        assert recovered == restart
         if inject:
             assert (home / 'fault-injected').exists()
             assert phases == ['Spec: planner', 'Spec: worker', 'Spec: verifier', 'Spec: worker', 'Spec: verifier'], phases

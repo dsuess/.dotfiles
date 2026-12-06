@@ -12,13 +12,15 @@ const graph = compileGraph({ schemaVersion: 2, name: 'spec-driven-development', 
 });
 
 export type Role = 'planner' | 'worker' | 'verifier';
-export type Turn = (role: Role, prompt: string, session: string | undefined, signal?: AbortSignal) => Promise<{ output: string; evidence: string[] }>;
+export type Turn = (role: Role, prompt: string, session: string | undefined, signal?: AbortSignal) => Promise<{ output: string; evidence: string[]; fingerprint?: string }>;
 
 function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(x => typeof x === 'string' && x.trim()); }
 
-// No on-disk graph replay until candidate reconciliation is implemented. Native role
-// sessions still persist; an interrupted writer is never blindly started a second time.
-export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal) {
+type Recovery = {
+  store: import('./recovery.ts').RecoveryStore; runId?: string; binding: string; baseline: any;
+  fingerprint: () => Promise<string>; onStart: (id: string) => void;
+};
+export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal, recovery?: Recovery, context = {}) {
   const engine = new GraphEngine(graph, { async execute(node, ctx) {
     const role = ctx.nodeId as Role;
     const start = new Date().toISOString();
@@ -55,11 +57,15 @@ export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal) {
         Object.assign(values, { passes: n, questions, findings: r.findings, summary: r.summary, evidence: result.evidence });
       }
     }
+    if (recovery) values.fingerprint = result.fingerprint ?? await recovery.fingerprint();
     return { kind: 'success', attempts: 1, startedAt: start, endedAt: new Date().toISOString(),
       usage: { turns: 1, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 },
       writes: Object.entries(values).map(([path, value]) => ({ path, value, nodeId: role })) };
-  } });
-  const result = await engine.run({ checkpoint: false, signal });
+  } }, { checkpointStore: recovery?.store });
+  const result = await engine.run({ checkpoint: !!recovery, signal, runId: recovery?.runId,
+    input: recovery ? { spec, binding: recovery.binding, baseline: recovery.baseline, fingerprint: await recovery.fingerprint(), ...context } : {},
+    onEvent: e => { if (e.type === 'graph_start') recovery?.onStart(e.runId); },
+  });
   if (result.status !== 'completed') throw new Error(result.error || `Spec workflow ${result.status}`);
   return result.state;
 }
@@ -67,19 +73,29 @@ export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal) {
 // An amendment is a new accepted revision, not another repair or a fresh author.
 // Keep only native role-session references during this parent command.
 type Refinement = { spec: string; questions: string[]; summary: string };
-export async function runAgreedSpec(spec: string, turn: Turn, refine: (review: Refinement) => Promise<string | undefined>, signal?: AbortSignal) {
+export async function runAgreedSpec(spec: string, turn: Turn, refine: (review: Refinement) => Promise<string | undefined>, signal?: AbortSignal, recovery?: Recovery) {
   const authors = new Map<Role,string>();
   const answered = new Set<string>();
+  if (recovery?.runId) {
+    const { snapshot } = await recovery.store.load(recovery.runId);
+    const saved = snapshot.state.input as any;
+    if (saved.binding !== recovery.binding || saved.spec !== spec) throw new Error('Spec or session mismatch');
+    for (const [role,id] of Object.entries(saved.authors ?? {})) authors.set(role as Role, String(id));
+    for (const [role,thread] of Object.entries(snapshot.threads ?? {})) if (!authors.has(role as Role)) authors.set(role as Role, thread.sessionId);
+    for (const q of saved.answered ?? []) answered.add(q);
+  }
   while (true) {
     const state = await runGraph(spec, (role, prompt, session, abort) => {
       if (session && !authors.has(role)) authors.set(role, session);
       return turn(role, prompt, authors.get(role), abort);
-    }, signal);
+    }, signal, recovery, { authors: Object.fromEntries(authors), answered: [...answered] });
+    if (recovery && state.fingerprint !== await recovery.fingerprint()) throw new Error('Candidate changed after proof');
     if (state.disposition !== 'refine') return state;
     const open = state.questions as string[];
     if (open.some(q => answered.has(q.trim().toLowerCase()))) return { ...state, disposition: 'unverified', summary: 'A previously answered question remains unresolved; stopped instead of prompting again.' };
     const delta = (await refine({spec, questions: open, summary: String(state.summary)}))?.trim();
     if (!delta) return state; // dismissal never accepts a provisional result
+    if (recovery) recovery = { ...recovery, runId: undefined };
     for (const q of open) answered.add(q.trim().toLowerCase());
     spec += `\n\nUser-agreed clarification (supersedes conflicting earlier assumptions):\n${delta}`;
   }
