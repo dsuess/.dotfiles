@@ -87,10 +87,10 @@ try {
     }
     assert.equal(session, undefined);
     const excess = readFileSync(path.join(cwd, 'result.txt'), 'utf8') !== 'OK';
-    const answer = JSON.stringify({ correctness: 'pass', minimality: excess ? 'fail' : 'pass', findings: excess ? ['Remove unrelated behavior'] : [], questions: [], summary: 'Checked.' });
+    const answer = JSON.stringify({ correctness: 'pass', minimality: excess ? 'fail' : 'pass', observations:[{criterion:'output',command:'cat result.txt',observed:excess?'excess':'OK'}], findings: excess ? ['Remove unrelated behavior'] : [], questions: [], summary: 'Checked.' });
     const observed = await run(role, { verifier: true, prompt, tools: ['bash'], tool: 'bash', args: { command: 'cat result.txt' }, answer });
     assert.match(JSON.stringify(observed), excess ? /unrelated behavior/ : /OK/);
-    return { output: answer, evidence: [JSON.stringify(observed)] };
+    return { output: answer, evidence: [{command:"cat result.txt",output:JSON.stringify(observed),failed:false}] };
   });
   assert.equal(final.disposition, 'verified'); assert.deepEqual(roles, ['planner','worker','verifier','worker','verifier']);
   assert.equal(readFileSync(path.join(cwd, 'result.txt'), 'utf8'), 'OK');

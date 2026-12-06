@@ -12,7 +12,7 @@ const graph = compileGraph({ schemaVersion: 2, name: 'spec-driven-development', 
 });
 
 export type Role = 'planner' | 'worker' | 'verifier';
-export type Turn = (role: Role, prompt: string, session: string | undefined, signal?: AbortSignal) => Promise<{ output: string; evidence: string[]; fingerprint?: string }>;
+export type Turn = (role: Role, prompt: string, session: string | undefined, signal?: AbortSignal) => Promise<{ output: string; evidence: {command:string; output:string; failed:boolean}[]; fingerprint?: string }>;
 
 function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(x => typeof x === 'string' && x.trim()); }
 
@@ -28,7 +28,7 @@ export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal, r
     let prompt = `${node.prompt}\nAgreed outcomes and proof:\n${spec}`;
     if (role === 'planner') prompt += `\nInspect the repository, then return a concise private plan. No user questions. Plan constraint: ${state.planConstraint ?? 'none'}`;
     if (role === 'worker') prompt += `\nPlan: ${state.plan}\nRepair findings: ${JSON.stringify(state.findings ?? [])}\nCheck assumptions at handoff. Return JSON {"summary":"...","questions":[...]}. Only include crucial unresolved user choices. If the plan itself is invalid, include a nonempty replan string with the observed constraint and recommended change. Never broaden authority.`;
-    if (role === 'verifier') prompt += '\nInspect the actual change and independently run the agreed proof. Return JSON {"correctness":"pass|fail|unverified","minimality":"pass|fail|unverified","findings":[...],"questions":[...],"summary":"..."}. Include concrete material failures only in findings; put crucial user decisions in questions. Never fix the candidate.';
+    if (role === 'verifier') prompt += '\nInspect the actual change and independently run the agreed proof. Return JSON {"correctness":"pass|fail|unverified","minimality":"pass|fail|unverified","findings":[...],"questions":[...],"summary":"..."}. Include concrete material failures only in findings; put crucial user decisions in questions. Also return observations: one {"criterion":"agreed observable outcome","command":"exact bash command you executed","observed":"actual result"} per promised observation. Quote the executed command exactly, without shell prompt or markdown. Missing proof is unverified. Never fix the candidate.';
     const result = await turn(role, prompt, ctx.thread?.sessionId, ctx.signal);
     const values: Record<string, unknown> = {};
     if (role === 'planner') values.plan = result.output;
@@ -52,9 +52,13 @@ export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal, r
         const concrete = r.findings.length > 0 && result.evidence.length > 0;
         const repeated = r.findings.some((f: string) => (state.findings as string[] ?? []).includes(f));
         const failed = [r.correctness,r.minimality].includes('fail');
-        const proved = r.correctness === 'pass' && r.minimality === 'pass' && !r.findings.length && result.evidence.length > 0;
+        const observations = Array.isArray(r.observations) ? r.observations : [];
+        const substantiated = observations.length > 0 && observations.every(o =>
+          typeof o?.criterion === 'string' && o.criterion.trim() && typeof o.observed === 'string' && o.observed.trim() &&
+          result.evidence.some(e => !e.failed && e.command === o.command));
+        const proved = substantiated && r.correctness === 'pass' && r.minimality === 'pass' && !r.findings.length && result.evidence.length > 0;
         values.disposition = failed && concrete && n < 3 && !repeated ? 'repair' : questions.length ? 'refine' : proved ? 'verified' : 'unverified';
-        Object.assign(values, { passes: n, questions, findings: r.findings, summary: r.summary, evidence: result.evidence });
+        Object.assign(values, { passes: n, questions, findings: r.findings, summary: r.summary, observations, evidence: result.evidence });
       }
     }
     if (recovery) values.fingerprint = result.fingerprint ?? await recovery.fingerprint();

@@ -24,7 +24,8 @@ models = [m for m in source['models'] if m['id'] in ids]
 assert {m['id'] for m in models} == ids
 provider = {k: source[k] for k in ('baseUrl', 'api')}
 provider.update(models=models, apiKey='!' + shlex.join(['env', f'HOME={Path.home()}', harness, 'token']))
-flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart'}, flags
+flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart', '--automatic'}, flags
+automatic = '--automatic' in flags
 inject = '--inject-defect' in flags
 restart = '--restart' in flags
 spec = 'Running node greet.js Ada should print Hello, Ada! on one line. With no argument it must still print Hello! on one line. No new CLI options, dependencies or other changes.'
@@ -39,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
            'PI_SRT_ROUTING_HANDSHAKE_FILE': str(home / 'ready'), 'PI_SDD_TEST_PROFILE': '1'}
     shutil.copytree(root / 'pi/sandbox', sandbox, symlinks=True)
     (sandbox / 'config.json').write_text('{"version":1,"filesystem":{"readOnly":[],"readWrite":[]}}')
+    shutil.copytree(root / 'agents/skills/spec-driven-development', cwd / '.agents/skills/spec-driven-development')
     for ext in ['srt-tool-routing', 'pi-spec-driven-development']:
         shutil.copytree(root / 'pi/agent/extensions' / ext, profile / 'extensions' / ext, symlinks=True)
     if restart:
@@ -70,10 +72,13 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     (profile / 'models.json').write_text(json.dumps({'providers': {'litellm': provider}}))
     (profile / 'workflow-models.json').write_text(json.dumps(roles))
     (profile / 'settings.json').write_text(json.dumps({'extensions': ['-builtin:mcp'], 'quietStartup': True,
-                                                       'skills': [str(root / 'agents/skills/spec-driven-development')]}))
+                                                       'skills': [str(cwd / '.agents/skills/spec-driven-development')]}))
     def git(*args):
         return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@invalid', '-c', 'commit.gpgSign=false', *args], cwd=cwd, env=env)
-    git('init', '-q'); (cwd / 'greet.js').write_text('console.log("Hello!");\n'); git('add', 'greet.js'); git('commit', '-qm', 'baseline')
+    git('init', '-q'); (cwd / 'greet.js').write_text('console.log("Hello!");\n'); git('add', 'greet.js', '.agents'); git('commit', '-qm', 'baseline')
+    (cwd / 'user-notes.txt').write_text('staged\n'); git('add', 'user-notes.txt')
+    (cwd / 'user-notes.txt').write_text('unstaged\n'); (cwd / 'untracked.txt').write_text('mine\n')
+    initial_status = git('status','--short')
     def launch():
         proc = subprocess.Popen(['/bin/sh', '-c', 'export PI_SRT_ROUTING_COLD_ROOT_PID=$$; exec "$@"', 'pi-test', pi,
                                  '--mode', 'rpc', '--session-id', 'qualification-parent', '--no-builtin-tools', '--model', roles['planner']],
@@ -94,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
             time.sleep(.1)
         assert json.loads((home / 'ready').read_text())['ok'], 'SRT not ready'
         send(type='get_commands', id='discovery')
-        recovered = False; confirmed = 0; phases = []; deadline = time.monotonic() + 300
+        skill_loaded = False; recovered = False; confirmed = 0; phases = []; deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             e = events.get(timeout=max(1, deadline-time.monotonic()))
             if e is None and restart and not recovered and (home / 'killed').exists():
@@ -108,18 +113,20 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
                 assert json.loads((home / 'ready').read_text())['ok']
                 send(type='get_commands', id='discovery'); continue
             assert e is not None, 'Pi exited before reporting'
+            if e.get('type') == 'tool_execution_start' and e.get('toolName') == 'read' and 'spec-driven-development/SKILL.md' in str(e.get('args')): skill_loaded = True
             if e.get('type') == 'extension_error': raise RuntimeError(e.get('error', e.get('message')))
             if e.get('type') == 'response' and not e.get('success'):
                 raise RuntimeError(e.get('error'))
             if e.get('id') == 'discovery':
                 assert any(c['name'] == 'drive-with-spec' for c in e['data']['commands'])
                 if recovered: send(type='prompt', id='drive', message='/drive-with-spec')
+                elif automatic: send(type='prompt', id='draft', message='We need a behavior change and I want to agree on the outcome and proof before you implement anything. Draft the spec for me to review: ' + spec)
                 else: send(type='prompt', id='brainstorm', message='We are drafting a spec. No tools or edits. Acknowledge in one sentence: ' + spec)
-            if e.get('type') == 'agent_end' and not confirmed and not phases:
+            if not automatic and e.get('type') == 'agent_end' and not confirmed and not phases:
                 send(type='prompt', id='drive', message='/drive-with-spec ' + spec)
             if e.get('type') == 'extension_ui_request':
                 if e['method'] == 'confirm':
-                    assert e['message'] == spec and confirmed == 0
+                    assert confirmed == 0 and (e['message'] == spec or automatic and 'Ada' in e['message'] and 'Hello!' in e['message'])
                     confirmed += 1; send(type='extension_ui_response', id=e['id'], confirmed=True)
                 elif e['method'] == 'setStatus' and e.get('statusKey') == 'spec-driven-development' and e.get('statusText'):
                     phases.append(e['statusText']); print(phases[-1], flush=True)
@@ -127,6 +134,8 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
                     raise RuntimeError('Unexpected mid-run interaction: ' + e['method'])
                 elif e['method'] == 'notify' and e.get('notifyType') == 'error':
                     raise RuntimeError(e.get('message'))
+            if automatic and confirmed and e.get('method') == 'setStatus' and e.get('statusKey') == 'spec-driven-development' and not e.get('statusText'):
+                send(type='get_entries', id='report')
             if e.get('id') == 'drive':
                 assert e['data']['disposition'] == 'handled', e
                 send(type='get_entries', id='report')
@@ -137,13 +146,16 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
         else:
             raise TimeoutError('Workflow did not finish')
         assert confirmed == 1 and phases[:2] == ['Spec: planner', 'Spec: worker'] and phases[-1] == 'Spec: verifier', phases
+        assert not automatic or skill_loaded, 'parent never read the workflow skill'
         assert recovered == restart
         if inject:
             assert (home / 'fault-injected').exists()
             assert phases == ['Spec: planner', 'Spec: worker', 'Spec: verifier', 'Spec: worker', 'Spec: verifier'], phases
         for args, expected in [([], 'Hello!\n'), (['Ada'], 'Hello, Ada!\n')]:
             assert subprocess.check_output(['node','greet.js',*args], cwd=cwd, env=env, text=True) == expected
-        assert git('status', '--short') == b' M greet.js\n'
+        assert git('status', '--short') == b' M greet.js\n' + initial_status
+        assert git('show', ':user-notes.txt') == b'staged\n'
+        assert (cwd / 'user-notes.txt').read_text() == 'unstaged\n' and (cwd / 'untracked.txt').read_text() == 'mine\n'
         print('Verified live result; one spec approval, correct CLI behavior, no unrelated changes.')
     finally:
         proc.stdin.close()
