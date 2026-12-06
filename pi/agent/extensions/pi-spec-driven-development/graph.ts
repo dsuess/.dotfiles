@@ -31,7 +31,9 @@ export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal) {
     const values: Record<string, unknown> = {};
     if (role === 'planner') values.plan = result.output;
     else {
-      const r = JSON.parse(result.output);
+      const text = result.output.trim();
+      const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(text);
+      const r = JSON.parse(fenced ? fenced[1] : text);
       if (!strings(r.questions) || typeof r.summary !== 'string' || !r.summary.trim()) throw new Error(`Malformed ${role} report`);
       if (role === 'worker') {
         values.questions = [...new Set([...(state.questions as string[] ?? []), ...r.questions])];
@@ -60,4 +62,25 @@ export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal) {
   const result = await engine.run({ checkpoint: false, signal });
   if (result.status !== 'completed') throw new Error(result.error || `Spec workflow ${result.status}`);
   return result.state;
+}
+
+// An amendment is a new accepted revision, not another repair or a fresh author.
+// Keep only native role-session references during this parent command.
+type Refinement = { spec: string; questions: string[]; summary: string };
+export async function runAgreedSpec(spec: string, turn: Turn, refine: (review: Refinement) => Promise<string | undefined>, signal?: AbortSignal) {
+  const authors = new Map<Role,string>();
+  const answered = new Set<string>();
+  while (true) {
+    const state = await runGraph(spec, (role, prompt, session, abort) => {
+      if (session && !authors.has(role)) authors.set(role, session);
+      return turn(role, prompt, authors.get(role), abort);
+    }, signal);
+    if (state.disposition !== 'refine') return state;
+    const open = state.questions as string[];
+    if (open.some(q => answered.has(q.trim().toLowerCase()))) return { ...state, disposition: 'unverified', summary: 'A previously answered question remains unresolved; stopped instead of prompting again.' };
+    const delta = (await refine({spec, questions: open, summary: String(state.summary)}))?.trim();
+    if (!delta) return state; // dismissal never accepts a provisional result
+    for (const q of open) answered.add(q.trim().toLowerCase());
+    spec += `\n\nUser-agreed clarification (supersedes conflicting earlier assumptions):\n${delta}`;
+  }
 }

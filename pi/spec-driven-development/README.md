@@ -13,4 +13,13 @@ node pi/spec-driven-development/test-roles.mjs /opt/homebrew/bin/pi
 
 The RPC discovery test explicitly loads the worktree extension in a temporary profile. The role test uses the real graph engine, a loopback scripted provider, five real Pi child invocations, a separate checkout, private role sessions, and the candidate SRT controller with empty saved grants. Neither test uses your normal agent directory or model credentials. The test profile flag is required to register `/drive-with-spec`. Do not add it to your normal environment. No installer is needed.
 
-`test-models.json` contains the intended **live** model assignments; the scripted test does not impersonate them. Authentication through the configured token helper has not succeeded under the isolated HOME. These tests do not yet prove parent-process crash recovery, post-refinement re-entry or the quality of a live model verdict.
+### Opt-in live qualification (uses gateway credits)
+
+```sh
+python3 pi/spec-driven-development/test-live.py /opt/homebrew/bin/pi
+python3 pi/spec-driven-development/test-live.py /opt/homebrew/bin/pi --inject-defect
+```
+
+The test drives `/drive-with-spec` through the real RPC parent with the Sol/Terra/Opus routes in `test-models.json`. It accepts only the fixture spec, checks the phase sequence and final report, then independently runs both CLI examples and inspects the Git diff. `--inject-defect` reintroduces the original bug after the first worker exits; it requires rejection, one repair, and a new verifier pass. Only the `harness token` hook gets the original HOME; the parent, children, controller, sessions, settings and repository use temporary directories. No credential values are written into the test profile. The test reads the existing `litellm` provider endpoint and model metadata.
+
+Batched clarification and continued author threads are exercised in graph tests. These probes do not establish parent-process crash recovery, automatic skill selection, or live behavior for arbitrary repositories.

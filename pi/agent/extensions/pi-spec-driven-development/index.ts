@@ -22,11 +22,11 @@ export default function (pi: ExtensionAPI) {
         if (slash < 1 || !ctx.modelRegistry.find(id.slice(0, slash), id.slice(slash + 1))) throw new Error(`Missing ${role} model: ${id}`);
       }
       if (!await ctx.ui.confirm('Accept this exact spec for the test checkout?', spec)) return;
-      const { runGraph } = await import('./graph.ts');
+      const { runAgreedSpec } = await import('./graph.ts');
       running = new AbortController();
       try {
         const baseline = await inspectCandidate(ctx.cwd);
-        const result = await runGraph(spec, async (role, prompt, session, signal) => {
+        const result = await runAgreedSpec(spec, async (role, prompt, session, signal) => {
           ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);
           const allowed = role === 'planner' ? ['read','grep','find','ls'] : role === 'worker' ? ['read','grep','find','ls','write','edit','bash'] : ['read','grep','find','ls','bash'];
           const before = role === 'verifier' ? await inspectCandidate(ctx.cwd) : undefined;
@@ -47,6 +47,13 @@ export default function (pi: ExtensionAPI) {
           if (r.details.model !== models[role] || r.details.outputTruncated) throw new Error(`Unexpected model or incomplete ${role} report`);
           if (before && before.fingerprint !== (await inspectCandidate(ctx.cwd)).fingerprint) throw new Error('Candidate changed during verification: proof discarded');
           return { output: r.output, evidence };
+        }, async ({spec: currentSpec, questions, summary}) => {
+          const candidate = (await inspectCandidate(ctx.cwd)).fingerprint;
+          const delta = await ctx.ui.editor(`Refine the spec together\n${summary}\n${questions.map((q,i) => `${i+1}. ${q}`).join('\n')}\nEnter all decisions as one amendment (Esc leaves the result provisional)`, '');
+          if (!delta?.trim() || running?.signal.aborted) return;
+          if (!await ctx.ui.confirm('Agree to the amended outcome and proof?', `${currentSpec}\n\nClarification:\n${delta.trim()}`)) return;
+          if (candidate !== (await inspectCandidate(ctx.cwd)).fingerprint) throw new Error('Workspace changed during refinement; stopped before resuming the writer');
+          return delta;
         }, running.signal);
         pi.sendMessage({ customType: 'spec-driven-development', content: `Test run: ${result.disposition}\n${result.summary}\n${[...(result.questions ?? []), ...(result.evidence ?? [])].join('\n')}`, display: true });
       } finally { running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }

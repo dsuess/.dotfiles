@@ -33,3 +33,34 @@ test('implementation constraint returns to the original planner; repairs reuse t
   assert.deepEqual(order,['planner','worker','planner','worker','verifier']);
   assert.equal(result.disposition,'verified');
 });
+
+test('accept a single fenced JSON report but never extract a verdict from prose', async () => {
+  const report = JSON.stringify({summary:'checked', questions:[], findings:[], correctness:'pass',minimality:'pass'});
+  const run = (wrap) => runGraph('test', async role => ({ output: role === 'planner' ? 'plan' : wrap(report), evidence:['checked'] }));
+  assert.equal((await run(s => '```json\n' + s + '\n```')).disposition,'verified');
+  await assert.rejects(run(s => 'Rejected draft:\n```json\n' + s + '\n```'));
+});
+
+test('refine all questions together; retain authors but independently verify the amended spec', async () => {
+  const { runAgreedSpec } = await jiti.import(new URL('../agent/extensions/pi-spec-driven-development/graph.ts', import.meta.url).pathname);
+  const seen = { planner: [], worker: [], verifier: [] };
+  let batches = 0;
+  const state = await runAgreedSpec('Initial goal', async (role, prompt, session) => {
+    seen[role].push(session);
+    const revised = prompt.includes('Keep both defaults');
+    return { output: role === 'planner' ? 'plan' : JSON.stringify({summary:'observed',correctness:'pass',minimality:'pass',findings:[],questions:revised ? [] : [role === 'worker' ? 'Default A?' : 'Default B?']}), evidence:['test'] };
+  }, async ({spec,questions}) => {
+    assert.equal(spec,'Initial goal'); assert.deepEqual(questions,['Default A?','Default B?']); batches++;
+    return 'Keep both defaults';
+  });
+  assert.equal(batches,1); assert.equal(state.disposition,'verified');
+  for (const role of ['planner','worker']) {assert.ok(seen[role][0]);assert.deepEqual(seen[role],[seen[role][0],seen[role][0]]);}
+  assert.deepEqual(seen.verifier,[undefined,undefined]);
+});
+
+test('do not reprompt on the same answered assumption', async () => {
+  const { runAgreedSpec } = await jiti.import(new URL('../agent/extensions/pi-spec-driven-development/graph.ts', import.meta.url).pathname);
+  let batches = 0;
+  const state = await runAgreedSpec('goal', async role => ({ output:role === 'planner' ? 'plan' : JSON.stringify({summary:'checked',correctness:'pass',minimality:'pass',findings:[],questions:['Keep default?']}), evidence:['test'] }), async () => { batches++; return 'Keep the default'; });
+  assert.equal(batches,1); assert.equal(state.disposition,'unverified');
+});

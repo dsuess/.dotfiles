@@ -1,0 +1,126 @@
+"""Opt-in live smoke test. Only harness token gets the real HOME; no tokens are copied."""
+import json
+import os
+from pathlib import Path
+import queue
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+root = Path(__file__).resolve().parents[2]
+pi = Path(sys.argv[1]).resolve(strict=True)
+harness = shutil.which('harness')
+assert harness, 'harness command required'
+roles = json.loads(Path(__file__).with_name('test-models.json').read_text())
+source = json.loads((Path.home() / '.pi/agent/models.json').read_text())['providers']['litellm']
+ids = {model.split('/', 1)[1] for model in roles.values()}
+models = [m for m in source['models'] if m['id'] in ids]
+assert {m['id'] for m in models} == ids
+provider = {k: source[k] for k in ('baseUrl', 'api')}
+provider.update(models=models, apiKey='!' + shlex.join(['env', f'HOME={Path.home()}', harness, 'token']))
+inject = sys.argv[2:] == ['--inject-defect']
+assert not sys.argv[2:] or inject, 'optional flag: --inject-defect'
+spec = 'Running node greet.js Ada should print Hello, Ada! on one line. With no argument it must still print Hello! on one line. No new CLI options, dependencies or other changes.'
+with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
+    home = Path(tmp).resolve()
+    profile = home / 'candidate/agent'
+    sandbox = profile.parent / 'sandbox'
+    cwd = home / 'fixture'
+    cwd.mkdir()
+    env = {'PATH': f'{pi.parent}:{os.environ["PATH"]}', 'HOME': str(home), 'TMPDIR': str(home),
+           'PI_CODING_AGENT_DIR': str(profile), 'PI_SRT_ROUTING': '1', 'PI_OFFLINE': '1',
+           'PI_SRT_ROUTING_HANDSHAKE_FILE': str(home / 'ready'), 'PI_SDD_TEST_PROFILE': '1'}
+    shutil.copytree(root / 'pi/sandbox', sandbox, symlinks=True)
+    (sandbox / 'config.json').write_text('{"version":1,"filesystem":{"readOnly":[],"readWrite":[]}}')
+    for ext in ['srt-tool-routing', 'pi-spec-driven-development']:
+        shutil.copytree(root / 'pi/agent/extensions' / ext, profile / 'extensions' / ext, symlinks=True)
+    if inject:
+        # Fault injection is confined to this temporary test profile. After the
+        # first writer exits, put back the broken CLI. The verifier is not told.
+        (profile / 'extensions/fault.ts').write_text("""
+          import { existsSync, writeFileSync } from 'node:fs';
+          import path from 'node:path';
+          export default function(pi) {
+            if (process.env.PI_SUBAGENT_CHILD !== '1' || !process.env.PI_SRT_ROUTING_BUILTIN_TOOLS?.split(',').includes('write')) return;
+            pi.on('session_shutdown', (_event, ctx) => {
+              const marker = path.join(process.env.HOME, 'fault-injected');
+              if (existsSync(marker)) return;
+              writeFileSync(marker, 'once', { flag: 'wx' });
+              writeFileSync(path.join(ctx.cwd, 'greet.js'), 'console.log("Hello!");\\n');
+            });
+          }
+        """)
+    runtime = profile / 'extensions/subagent/runtime.js'
+    runtime.parent.mkdir(); shutil.copyfile(root / 'pi/agent/extensions/subagent/runtime.js', runtime)
+    (profile / 'models.json').write_text(json.dumps({'providers': {'litellm': provider}}))
+    (profile / 'workflow-models.json').write_text(json.dumps(roles))
+    (profile / 'settings.json').write_text(json.dumps({'extensions': ['-builtin:mcp'], 'quietStartup': True,
+                                                       'skills': [str(root / 'agents/skills/spec-driven-development')]}))
+    def git(*args):
+        return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@invalid', '-c', 'commit.gpgSign=false', *args], cwd=cwd, env=env)
+    git('init', '-q'); (cwd / 'greet.js').write_text('console.log("Hello!");\n'); git('add', 'greet.js'); git('commit', '-qm', 'baseline')
+    proc = subprocess.Popen(['/bin/sh', '-c', 'export PI_SRT_ROUTING_COLD_ROOT_PID=$$; exec "$@"', 'pi-test', pi,
+                             '--mode', 'rpc', '--no-session', '--no-builtin-tools', '--model', roles['planner']],
+                            cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+    events = queue.Queue()
+    def read_output():
+        for line in proc.stdout:
+            events.put(json.loads(line))
+        events.put(None)
+    threading.Thread(target=read_output, daemon=True).start()
+    def send(**msg):
+        proc.stdin.write(json.dumps(msg) + '\n'); proc.stdin.flush()
+    try:
+        deadline = time.monotonic() + 30
+        while not (home / 'ready').exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(.1)
+        assert json.loads((home / 'ready').read_text())['ok'], 'SRT not ready'
+        send(type='get_commands', id='discovery')
+        confirmed = 0; phases = []; deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            e = events.get(timeout=max(1, deadline-time.monotonic()))
+            assert e is not None, 'Pi exited before reporting'
+            if e.get('type') == 'extension_error': raise RuntimeError(e.get('error', e.get('message')))
+            if e.get('type') == 'response' and not e.get('success'):
+                raise RuntimeError(e.get('error'))
+            if e.get('id') == 'discovery':
+                assert any(c['name'] == 'drive-with-spec' for c in e['data']['commands'])
+                send(type='prompt', id='drive', message='/drive-with-spec ' + spec)
+            if e.get('type') == 'extension_ui_request':
+                if e['method'] == 'confirm':
+                    assert e['message'] == spec and confirmed == 0
+                    confirmed += 1; send(type='extension_ui_response', id=e['id'], confirmed=True)
+                elif e['method'] == 'setStatus' and e.get('statusKey') == 'spec-driven-development' and e.get('statusText'):
+                    phases.append(e['statusText']); print(phases[-1], flush=True)
+                elif e['method'] in ('select', 'input', 'editor'):
+                    raise RuntimeError('Unexpected mid-run interaction: ' + e['method'])
+                elif e['method'] == 'notify' and e.get('notifyType') == 'error':
+                    raise RuntimeError(e.get('message'))
+            if e.get('id') == 'drive':
+                assert e['data']['disposition'] == 'handled', e
+                send(type='get_entries', id='report')
+            if e.get('id') == 'report':
+                reports = [m for m in e['data']['entries'] if m.get('customType') == 'spec-driven-development']
+                assert len(reports) == 1 and reports[0]['content'].startswith('Test run: verified'), (reports, [x.get('type') for x in e['data']['entries']])
+                break
+        else:
+            raise TimeoutError('Workflow did not finish')
+        assert confirmed == 1 and phases[:2] == ['Spec: planner', 'Spec: worker'] and phases[-1] == 'Spec: verifier', phases
+        if inject:
+            assert (home / 'fault-injected').exists()
+            assert phases == ['Spec: planner', 'Spec: worker', 'Spec: verifier', 'Spec: worker', 'Spec: verifier'], phases
+        for args, expected in [([], 'Hello!\n'), (['Ada'], 'Hello, Ada!\n')]:
+            assert subprocess.check_output(['node','greet.js',*args], cwd=cwd, env=env, text=True) == expected
+        assert git('status', '--short') == b' M greet.js\n'
+        print('Verified live result; one spec approval, correct CLI behavior, no unrelated changes.')
+    finally:
+        proc.stdin.close()
+        try: proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGTERM); proc.wait(timeout=5)
