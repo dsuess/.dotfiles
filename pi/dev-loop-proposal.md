@@ -1,6 +1,10 @@
 # Pi dev loop: approve the outcome, not the work plan
 
-Status: agreed design. Qualification implementation lives only on `feature/spec-driven-development`; not deployed or approved for general use.
+Status: agreed design. Implementation lives only on `feature/spec-driven-development`; not deployed or approved for general use.
+
+### Release checks
+
+Use the routed parent by default when this branch is deployed; no test-only activation flag. Keep private role sessions, locks and checkpoints outside Stow and explicitly denied by SRT. Exercise same-checkout exclusion, native private-state protection, ordinary requests, batched refinement, and restart after repair in disposable profiles. Existing configuration, merge, push and deployment are out of scope for this test run.
 
 ### Qualification scope
 

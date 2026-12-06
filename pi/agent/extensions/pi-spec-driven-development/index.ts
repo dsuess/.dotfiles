@@ -1,18 +1,19 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import { lockWorktree } from './worktree-lock.mjs';
 import { inspectCandidate } from './candidate.mjs';
 import { runSubagent } from '../subagent/runtime.js';
 
-// Qualification build only. Never activate this candidate in a deployed profile.
 export default function (pi: ExtensionAPI) {
-  if (process.env.PI_SDD_TEST_PROFILE !== '1' || process.env.PI_SUBAGENT_CHILD === '1') return;
+  if (process.env.PI_SRT_ROUTING !== '1' || process.env.PI_SUBAGENT_CHILD === '1') return;
   let running: AbortController | undefined;
   pi.on('session_shutdown', () => running?.abort());
   async function drive(args: string, ctx: ExtensionContext) {
-    if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive test session');
-    if (process.env.PI_SRT_ROUTING !== '1' || !process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd) throw new Error('A ready routed fixture workspace is required');
-    const models = JSON.parse(await readFile(path.join(process.env.PI_CODING_AGENT_DIR!, 'workflow-models.json'), 'utf8'));
+    if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive session');
+    if (process.env.PI_SRT_ROUTING !== '1' || !process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd) throw new Error('A ready routed workspace is required');
+    const models = JSON.parse(await readFile(path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi/agent'), 'workflow-models.json'), 'utf8'));
     for (const role of ['planner','worker','verifier']) {
       const id = models[role] ?? '', slash = id.indexOf('/');
       if (slash < 1 || !ctx.modelRegistry.find(id.slice(0, slash), id.slice(slash + 1))) throw new Error(`Missing ${role} model: ${id}`);
@@ -23,17 +24,20 @@ export default function (pi: ExtensionAPI) {
     const previous = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === marker);
     const runId = previous?.type === 'custom' ? (previous.data as any)?.runId : undefined;
     if (runId && args.trim()) throw new Error('This session has a pending run. Use /drive-with-spec without arguments to recover it.');
+    if (running) throw new Error('A workflow is already running');
     running = new AbortController();
+    let lock;
     try {
       const { RecoveryStore } = await import('./recovery.ts');
       const { runAgreedSpec } = await import('./graph.ts');
       const binding = JSON.stringify([ctx.sessionManager.getSessionId(), ctx.cwd, models.planner, models.worker, models.verifier]);
       const fingerprint = async () => (await inspectCandidate(ctx.cwd)).fingerprint;
-      const store = new RecoveryStore(path.join(process.env.PI_CODING_AGENT_DIR!, 'spec-driven-development/runs'), binding, fingerprint);
+      const store = new RecoveryStore(path.join(os.homedir(), '.pi/private-spec-runs/runs'), binding, fingerprint);
       const saved = runId ? (await store.load(runId)).snapshot.state.input as any : undefined;
       if (saved && saved.binding !== binding) throw new Error('Pending run is not owned by this session, checkout and model configuration');
       const spec = saved?.spec ?? (args.trim() || await ctx.ui.editor('Outcome, exclusions, and proof', ''));
-      if (!spec?.trim() || (!saved && !await ctx.ui.confirm('Accept this exact spec for the test checkout?', spec))) return;
+      if (!spec?.trim() || (!saved && !await ctx.ui.confirm('Accept this spec and start local implementation?', spec))) return;
+      lock = await lockWorktree(path.join(os.homedir(), '.pi/private-spec-runs/locks'), ctx.cwd);
       const baseline = saved?.baseline ?? await inspectCandidate(ctx.cwd);
       const result = await runAgreedSpec(spec, async (role, prompt, session, signal) => {
         ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);
@@ -66,9 +70,9 @@ export default function (pi: ExtensionAPI) {
       }, running.signal, { store, runId, binding, baseline, fingerprint, onStart: id => {
         if (id !== runId) pi.appendEntry(marker, { runId: id });
       } });
-      pi.sendMessage({ customType: 'spec-driven-development', content: `Test run: ${result.disposition}\n${result.summary}\n${[...(result.questions ?? []), ...(result.observations ?? []).map(o => `${o.criterion}: ${o.observed}`), ...(result.evidence ?? []).map(e => `${e.command}: ${e.output}`)].join('\n')}`, display: true });
+      pi.sendMessage({ customType: 'spec-driven-development', content: `Spec run: ${result.disposition}\n${result.summary}\n${[...(result.questions ?? []), ...(result.observations ?? []).map(o => `${o.criterion}: ${o.observed}`), ...(result.evidence ?? []).map(e => `${e.command}: ${e.output}`)].join('\n')}`, display: true });
       pi.appendEntry(marker, {runId: null});
-    } finally { running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }
+    } finally { await lock?.close(); running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }
   }
   pi.registerCommand('drive-with-spec', { description: 'Review the spec or resume a pending run', handler: drive });
   // A completed assistant draft may open review, never authorize a writer. Only

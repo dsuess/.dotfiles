@@ -17,18 +17,25 @@ root = Path(__file__).resolve().parents[2]
 pi = Path(sys.argv[1]).resolve(strict=True)
 harness = shutil.which('harness')
 assert harness, 'harness command required'
-roles = json.loads(Path(__file__).with_name('test-models.json').read_text())
+roles = json.loads((root / 'pi/agent/workflow-models.json').read_text())
 source = json.loads((Path.home() / '.pi/agent/models.json').read_text())['providers']['litellm']
 ids = {model.split('/', 1)[1] for model in roles.values()}
 models = [m for m in source['models'] if m['id'] in ids]
 assert {m['id'] for m in models} == ids
 provider = {k: source[k] for k in ('baseUrl', 'api')}
 provider.update(models=models, apiKey='!' + shlex.join(['env', f'HOME={Path.home()}', harness, 'token']))
-flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart', '--automatic'}, flags
+flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart', '--automatic', '--routine', '--refine'}, flags
 automatic = '--automatic' in flags
+routine = '--routine' in flags
+refine = '--refine' in flags
+assert not routine or flags == {'--routine'}
+assert not refine or flags == {'--refine'}
 inject = '--inject-defect' in flags
 restart = '--restart' in flags
 spec = 'Running node greet.js Ada should print Hello, Ada! on one line. With no argument it must still print Hello! on one line. No new CLI options, dependencies or other changes.'
+if refine:
+    spec += ' For the empty string and whitespace-only names, product policy is not decided: proceed provisionally and return both questions at the end, not while building.'
+clarification = 'For an empty or whitespace-only name, print Hello! as if no argument was provided.'
 with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     home = Path(tmp).resolve()
     profile = home / 'candidate/agent'
@@ -37,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     cwd.mkdir()
     env = {'PATH': f'{pi.parent}:{os.environ["PATH"]}', 'HOME': str(home), 'TMPDIR': str(home),
            'PI_CODING_AGENT_DIR': str(profile), 'PI_SRT_ROUTING': '1', 'PI_OFFLINE': '1',
-           'PI_SRT_ROUTING_HANDSHAKE_FILE': str(home / 'ready'), 'PI_SDD_TEST_PROFILE': '1'}
+           'PI_SRT_ROUTING_HANDSHAKE_FILE': str(home / 'ready')}
     shutil.copytree(root / 'pi/sandbox', sandbox, symlinks=True)
     (sandbox / 'config.json').write_text('{"version":1,"filesystem":{"readOnly":[],"readWrite":[]}}')
     shutil.copytree(root / 'agents/skills/spec-driven-development', cwd / '.agents/skills/spec-driven-development')
@@ -99,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
             time.sleep(.1)
         assert json.loads((home / 'ready').read_text())['ok'], 'SRT not ready'
         send(type='get_commands', id='discovery')
-        skill_loaded = False; recovered = False; confirmed = 0; phases = []; deadline = time.monotonic() + 300
+        edits = 0; skill_loaded = False; recovered = False; confirmed = 0; phases = []; deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
             e = events.get(timeout=max(1, deadline-time.monotonic()))
             if e is None and restart and not recovered and (home / 'killed').exists():
@@ -120,16 +127,24 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
             if e.get('id') == 'discovery':
                 assert any(c['name'] == 'drive-with-spec' for c in e['data']['commands'])
                 if recovered: send(type='prompt', id='drive', message='/drive-with-spec')
+                elif routine: send(type='prompt', id='ordinary', message='Explain in one sentence what console.log does. Do not change files.')
                 elif automatic: send(type='prompt', id='draft', message='We need a behavior change and I want to agree on the outcome and proof before you implement anything. Draft the spec for me to review: ' + spec)
                 else: send(type='prompt', id='brainstorm', message='We are drafting a spec. No tools or edits. Acknowledge in one sentence: ' + spec)
-            if not automatic and e.get('type') == 'agent_end' and not confirmed and not phases:
+            if routine and e.get('type') == 'agent_settled':
+                assert not confirmed and not phases and not skill_loaded and git('status','--short') == initial_status
+                print('Routine explanation finished with no workflow, prompts or edits.'); break
+            if not automatic and not routine and e.get('type') == 'agent_end' and not confirmed and not phases:
                 send(type='prompt', id='drive', message='/drive-with-spec ' + spec)
             if e.get('type') == 'extension_ui_request':
                 if e['method'] == 'confirm':
-                    assert confirmed == 0 and (e['message'] == spec or automatic and 'Ada' in e['message'] and 'Hello!' in e['message'])
+                    if confirmed: assert refine and confirmed == 1 and edits == 1 and clarification in e['message']
+                    else: assert e['message'] == spec or automatic and 'Ada' in e['message'] and 'Hello!' in e['message']
                     confirmed += 1; send(type='extension_ui_response', id=e['id'], confirmed=True)
                 elif e['method'] == 'setStatus' and e.get('statusKey') == 'spec-driven-development' and e.get('statusText'):
                     phases.append(e['statusText']); print(phases[-1], flush=True)
+                elif e['method'] == 'editor' and refine:
+                    assert edits == 0 and confirmed == 1 and 'Refine' in e['title']
+                    edits += 1; send(type='extension_ui_response', id=e['id'], value=clarification)
                 elif e['method'] in ('select', 'input', 'editor'):
                     raise RuntimeError('Unexpected mid-run interaction: ' + e['method'])
                 elif e['method'] == 'notify' and e.get('notifyType') == 'error':
@@ -141,22 +156,26 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
                 send(type='get_entries', id='report')
             if e.get('id') == 'report':
                 reports = [m for m in e['data']['entries'] if m.get('customType') == 'spec-driven-development']
-                assert len(reports) == 1 and reports[0]['content'].startswith('Test run: verified'), (reports, [x.get('type') for x in e['data']['entries']])
+                assert len(reports) == 1 and reports[0]['content'].startswith('Spec run: verified'), (reports, [x.get('type') for x in e['data']['entries']])
                 break
         else:
             raise TimeoutError('Workflow did not finish')
-        assert confirmed == 1 and phases[:2] == ['Spec: planner', 'Spec: worker'] and phases[-1] == 'Spec: verifier', phases
+        if routine: sys.exit(0)
+        assert confirmed == (2 if refine else 1) and phases[:2] == ['Spec: planner', 'Spec: worker'] and phases[-1] == 'Spec: verifier', phases
         assert not automatic or skill_loaded, 'parent never read the workflow skill'
         assert recovered == restart
         if inject:
             assert (home / 'fault-injected').exists()
             assert phases == ['Spec: planner', 'Spec: worker', 'Spec: verifier', 'Spec: worker', 'Spec: verifier'], phases
-        for args, expected in [([], 'Hello!\n'), (['Ada'], 'Hello, Ada!\n')]:
+        examples = [([], 'Hello!\n'), (['Ada'], 'Hello, Ada!\n')]
+        if refine:
+            assert edits == 1; examples.extend([([''], 'Hello!\n'), (['   '], 'Hello!\n')])
+        for args, expected in examples:
             assert subprocess.check_output(['node','greet.js',*args], cwd=cwd, env=env, text=True) == expected
         assert git('status', '--short') == b' M greet.js\n' + initial_status
         assert git('show', ':user-notes.txt') == b'staged\n'
         assert (cwd / 'user-notes.txt').read_text() == 'unstaged\n' and (cwd / 'untracked.txt').read_text() == 'mine\n'
-        print('Verified live result; one spec approval, correct CLI behavior, no unrelated changes.')
+        print(f'Verified live result; {confirmed} approvals, correct CLI behavior, no unrelated changes.')
     finally:
         proc.stdin.close()
         try: proc.wait(timeout=5)

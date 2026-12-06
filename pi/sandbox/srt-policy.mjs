@@ -89,7 +89,8 @@ export function buildSrtPolicy(options) {
   }
   // Explicit, narrow denies must override even a broad workspace grant. This
   // authority store is never part of generated HOME or the Stow agent tree.
-  const approvalRoots = [...new Set([path.join(home, ".pi/routed-mcp"), path.join(path.resolve(options.home ?? os.homedir()), ".pi/routed-mcp")])];
+  const privateRoots = [...new Set([home, path.resolve(options.home ?? os.homedir())].flatMap(root =>
+    [".pi/routed-mcp", ".pi/private-spec-runs"].map(dir => path.join(root, dir))))];
   const archiveRoots = new Set();
   for (const spelling of [home, path.resolve(options.home ?? os.homedir())]) {
     const agent = path.join(spelling, ".pi/agent");
@@ -106,8 +107,8 @@ export function buildSrtPolicy(options) {
       // SRT's write policy is allow-only.  A home-level denyWrite masks a
       // workspace nested below home, so controller state is protected by the
       // absence of a write grant instead.
-      denyRead: [home, controllerRoot, ...approvalRoots, ...archiveRoots],
-      denyWrite: [controllerRoot, ...approvalRoots, ...archiveRoots],
+      denyRead: [home, controllerRoot, ...privateRoots, ...archiveRoots],
+      denyWrite: [controllerRoot, ...privateRoots, ...archiveRoots],
       allowRead: [...reads].sort(),
       allowWrite: [...writes].sort(),
       allowGitConfig: true,

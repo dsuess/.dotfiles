@@ -8,10 +8,11 @@ import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { buildSrtPolicy } from "./srt-policy.mjs";
 
 // A synthetic HOME permits a broad-workspace test without granting the real HOME.
-test("broad workspace and descendants cannot read, write or relocate routed approval state", async (t) => {
+for (const statePath of ['.pi/routed-mcp/approvals.json','.pi/private-spec-runs/runs/checkpoint.json','.pi/private-spec-runs/sessions/private.jsonl'])
+ test(`broad workspace and descendants cannot access or relocate ${statePath}`, async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-native-approval-")));
   const home = path.join(root, "home"), controller = path.join(root, "controller"), broker = path.join(root, "broker");
-  const approval = path.join(home, ".pi/routed-mcp/approvals.json"), socket = path.join(broker, "docker.sock");
+  const approval = path.join(home, statePath), socket = path.join(broker, "docker.sock");
   for (const directory of [path.dirname(approval), controller, broker]) fs.mkdirSync(directory, { recursive: true });
   fs.writeFileSync(approval, "private-authority"); fs.writeFileSync(socket, "");
   const alias = path.join(home, "approval-alias"); fs.symlinkSync(approval, alias);

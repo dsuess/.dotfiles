@@ -18,8 +18,7 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-') as directory:
     workspace = home / 'fixture'
     workspace.mkdir()
     env = {'HOME': str(home), 'PATH': os.environ['PATH'], 'PI_OFFLINE': '1',
-           'PI_CODING_AGENT_DIR': str(profile), 'TMPDIR': str(home), 'PI_SRT_ROUTING': '1',
-           'PI_SDD_TEST_PROFILE': '1'}
+           'PI_CODING_AGENT_DIR': str(profile), 'TMPDIR': str(home), 'PI_SRT_ROUTING': '1'}
     # Use the candidate settings as the base; no package installs or auth in this probe.
     settings = json.loads((root / 'pi/agent/settings.json').read_text())
     settings.update(packages=[], extensions=[], skills=[str(skill)])

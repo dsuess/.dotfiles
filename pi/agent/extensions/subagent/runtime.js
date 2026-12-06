@@ -337,7 +337,7 @@ export async function runSubagent(options, dependencies = {}) {
 		const args = [
 			"--mode", "json",
 			"--print",
-			...(dependencies.workflowSessionId ? ["--session-id", dependencies.workflowSessionId] : ["--no-session"]),
+			...(dependencies.workflowSessionId ? ["--session-dir", path.join(baseEnv.HOME ?? os.homedir(), ".pi/private-spec-runs/sessions"), "--session-id", dependencies.workflowSessionId] : ["--no-session"]),
 			"--model", model,
 			"--no-context-files",
 			"--no-skills",
