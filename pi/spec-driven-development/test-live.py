@@ -17,7 +17,7 @@ root = Path(__file__).resolve().parents[2]
 pi = Path(sys.argv[1]).resolve(strict=True)
 harness = shutil.which('harness')
 assert harness, 'harness command required'
-roles = json.loads((root / 'pi/agent/workflow-models.json').read_text())
+roles = json.loads((root / 'pi/agent/settings.json').read_text())['workflowModels']
 source = json.loads((Path.home() / '.pi/agent/models.json').read_text())['providers']['litellm']
 ids = {model.split('/', 1)[1] for model in roles.values()}
 models = [m for m in source['models'] if m['id'] in ids]
@@ -77,8 +77,7 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     runtime = profile / 'extensions/subagent/runtime.js'
     runtime.parent.mkdir(); shutil.copyfile(root / 'pi/agent/extensions/subagent/runtime.js', runtime)
     (profile / 'models.json').write_text(json.dumps({'providers': {'litellm': provider}}))
-    (profile / 'workflow-models.json').write_text(json.dumps(roles))
-    (profile / 'settings.json').write_text(json.dumps({'extensions': ['-builtin:mcp'], 'quietStartup': True,
+    (profile / 'settings.json').write_text(json.dumps({'extensions': ['-builtin:mcp'], 'quietStartup': True, 'workflowModels': roles,
                                                        'skills': [str(cwd / '.agents/skills/spec-driven-development')]}))
     def git(*args):
         return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@invalid', '-c', 'commit.gpgSign=false', *args], cwd=cwd, env=env)

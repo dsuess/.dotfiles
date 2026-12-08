@@ -13,7 +13,7 @@ export default function (pi: ExtensionAPI) {
   async function drive(args: string, ctx: ExtensionContext) {
     if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive session');
     if (process.env.PI_SRT_ROUTING !== '1' || !process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd) throw new Error('A ready routed workspace is required');
-    const models = JSON.parse(await readFile(path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi/agent'), 'workflow-models.json'), 'utf8'));
+    const models = JSON.parse(await readFile(path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi/agent'), 'settings.json'), 'utf8')).workflowModels ?? {};
     for (const role of ['planner','worker','verifier']) {
       const id = models[role] ?? '', slash = id.indexOf('/');
       if (slash < 1 || !ctx.modelRegistry.find(id.slice(0, slash), id.slice(slash + 1))) throw new Error(`Missing ${role} model: ${id}`);

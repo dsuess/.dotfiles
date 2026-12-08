@@ -29,7 +29,7 @@ test('a busy linked worktree skips approval; another linked worktree can reach a
   git('init','-q'); git('commit','--allow-empty','-qm','baseline');
   for (const dir of [first, second]) git('worktree','add','--detach','--quiet',dir,'HEAD');
   const session = path.join(root,'session.jsonl'); await writeFile(session,'');
-  await writeFile(path.join(root,'workflow-models.json'),JSON.stringify({planner:'test/p',worker:'test/w',verifier:'test/v'}));
+  await writeFile(path.join(root,'settings.json'),JSON.stringify({workflowModels:{planner:'test/p',worker:'test/w',verifier:'test/v'}}));
   const previous = {...process.env};
   Object.assign(process.env, { HOME:root, PI_CODING_AGENT_DIR:root, PI_SRT_ROUTING:'1', PI_SRT_ROUTING_LEASE:'fixture'});
   delete process.env.PI_SUBAGENT_CHILD;

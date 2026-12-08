@@ -12,6 +12,11 @@
     "anthropic/claude-fable-5-1",
     "anthropic/claude-haiku-4-5"
   ],
+  "workflowModels": {
+    "planner": "litellm/gpt-6.2-sol",
+    "worker": "litellm/gpt-6.1-terra",
+    "verifier": "litellm/claude-opus-5-5"
+  },
   "editorPaddingX": 1,
   "quietStartup": true,
   "treeFilterMode": "user-only",

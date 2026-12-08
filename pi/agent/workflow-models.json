@@ -1,5 +1,0 @@
-{
-  "planner": "litellm/gpt-6.2-sol",
-  "worker": "litellm/gpt-6.1-terra",
-  "verifier": "litellm/claude-opus-5-5"
-}
