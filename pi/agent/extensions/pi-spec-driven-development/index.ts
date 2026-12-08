@@ -1,14 +1,17 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { SettingsManager, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { lockWorktree } from './worktree-lock.mjs';
 import { inspectCandidate } from './candidate.mjs';
 import { runSubagent } from '../subagent/runtime.js';
+import { diagramErrors, review } from './viewer.ts';
 
 export default function (pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return;
   let running: AbortController | undefined;
+  const editorCommand = (ctx: ExtensionContext) => SettingsManager.create(ctx.cwd).getExternalEditorCommand();
+  const tui = (ctx: ExtensionContext) => ctx.mode === 'tui';
   pi.on('session_shutdown', () => running?.abort());
   async function drive(args: string, ctx: ExtensionContext) {
     if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive session');
@@ -36,8 +39,14 @@ export default function (pi: ExtensionAPI) {
       const store = new RecoveryStore(path.join(os.homedir(), '.pi/private-spec-runs/runs'), binding, fingerprint);
       const saved = runId ? (await store.load(runId)).snapshot.state.input as any : undefined;
       if (saved && saved.binding !== binding) throw new Error('Pending run is not owned by this session, checkout and model configuration');
-      const spec = saved?.spec ?? (args.trim() || await ctx.ui.editor('Outcome, exclusions, and proof', ''));
-      if (!spec?.trim() || (!saved && !await ctx.ui.confirm('Accept this spec and start local implementation?', spec))) return;
+      let spec = saved?.spec ?? (args.trim() || await ctx.ui.editor('Outcome, exclusions, and proof', ''));
+      if (!spec?.trim()) return;
+      if (!saved) {
+        const accepted = tui(ctx) ? await review(ctx, { title: 'Accept this spec and start local implementation?', text: spec, editorCommand: editorCommand(ctx) })
+          : await ctx.ui.confirm('Accept this spec and start local implementation?', spec) ? spec : undefined;
+        if (!accepted?.trim()) return;
+        spec = accepted;
+      }
       const baseline = saved?.baseline ?? await inspectCandidate(ctx.cwd);
       const result = await runAgreedSpec(spec, async (role, prompt, session, signal) => {
         ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);
@@ -62,9 +71,13 @@ export default function (pi: ExtensionAPI) {
         return { output: r.output, evidence, fingerprint: before?.fingerprint };
       }, async ({spec: currentSpec, questions, summary}) => {
         const candidate = (await inspectCandidate(ctx.cwd)).fingerprint;
-        const delta = await ctx.ui.editor(`Refine the spec together\n${summary}\n${questions.map((q,i) => `${i+1}. ${q}`).join('\n')}\nEnter all decisions as one amendment (Esc leaves the result provisional)`, '');
+        const asked = `${summary}\n\n${questions.map((q,i) => `${i+1}. ${q}`).join('\n')}`;
+        if (tui(ctx)) await review(ctx, { title: 'Open questions — press enter, then answer them all as one amendment', text: asked, editorCommand: '' }, false);
+        let delta = await ctx.ui.editor(tui(ctx) ? 'Enter all decisions as one amendment (Esc leaves the result provisional)' : `Refine the spec together\n${asked}\nEnter all decisions as one amendment (Esc leaves the result provisional)`, '');
         if (!delta?.trim() || running?.signal.aborted) return;
-        if (!await ctx.ui.confirm('Agree to the amended outcome and proof?', `${currentSpec}\n\nClarification:\n${delta.trim()}`)) return;
+        if (tui(ctx)) delta = await review(ctx, { title: 'Agree to the amended outcome and proof?', context: `${currentSpec}\n\n## Clarification`, text: delta.trim(), editorCommand: editorCommand(ctx) });
+        else if (!await ctx.ui.confirm('Agree to the amended outcome and proof?', `${currentSpec}\n\nClarification:\n${delta.trim()}`)) return;
+        if (!delta?.trim()) return;
         if (candidate !== (await inspectCandidate(ctx.cwd)).fingerprint) throw new Error('Workspace changed during refinement; stopped before resuming the writer');
         return delta;
       }, running.signal, { store, runId, binding, baseline, fingerprint, onStart: id => {
@@ -72,12 +85,18 @@ export default function (pi: ExtensionAPI) {
       } });
       pi.sendMessage({ customType: 'spec-driven-development', content: `Spec run: ${result.disposition}\n${result.summary}\n${[...(result.questions ?? []), ...(result.observations ?? []).map(o => `${o.criterion}: ${o.observed}`), ...(result.evidence ?? []).map(e => `${e.command}: ${e.output}`)].join('\n')}`, display: true });
       pi.appendEntry(marker, {runId: null});
+      if (tui(ctx)) await review(ctx, { title: `Spec run: ${result.disposition}`, editorCommand: '', text: [String(result.summary),
+        ...(result.questions?.length ? ['## Open questions', ...result.questions.map((q: string) => `- ${q}`)] : []),
+        ...(result.observations?.length ? ['## Observations', ...result.observations.map((o: any) => `- **${o.criterion}**: ${o.observed}`)] : []),
+        ...(result.evidence?.length ? ['## Evidence', ...result.evidence.map((e: any) => `\`${e.command}\`${e.failed ? ' (failed)' : ''}\n\n\`\`\`\n${e.output}\n\`\`\``)] : [])].join('\n\n') }, false);
     } finally { await lock?.close(); running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }
   }
   pi.registerCommand('drive-with-spec', { description: 'Review the spec or resume a pending run', handler: drive });
   // A completed assistant draft may open review, never authorize a writer. Only
   // inspect the final response of this turn, not repository text or chat history.
-  let draft: string | undefined;
+  // A draft whose diagrams would not render goes back to the model, never to the user.
+  let draft: string | undefined, rewrites = 0;
+  pi.on('input', event => { if (event.source !== 'extension') rewrites = 0; });
   pi.on('agent_start', () => { draft = undefined; });
   pi.on('message_end', event => {
     if (event.message.role !== 'assistant') return;
@@ -91,6 +110,18 @@ export default function (pi: ExtensionAPI) {
   pi.on('agent_settled', async (event, ctx) => {
     const spec = draft; draft = undefined;
     if (!spec || running || event.aborted || !ctx.hasUI || ctx.hasPendingMessages()) return;
+    const errors = tui(ctx) ? diagramErrors(spec, (process.stdout.columns || 100) - 2) : [];
+    if (errors.length && rewrites < 2) {
+      rewrites++;
+      pi.sendUserMessage(`The spec draft was not shown to the user because its Mermaid diagrams do not render in the terminal viewer:\n${errors.map(e => `- ${e}`).join('\n')}\nFix the diagrams and return the whole spec again in one pi-outcome-spec block.`);
+      return;
+    }
+    if (errors.length) {
+      rewrites = 0;
+      pi.sendMessage({ customType: 'spec-driven-development', content: `Spec draft not shown: diagrams still fail after 2 rewrites.\n${errors.join('\n')}`, display: true });
+      return;
+    }
+    rewrites = 0;
     await drive(spec, ctx);
   });
 }

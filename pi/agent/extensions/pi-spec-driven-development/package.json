@@ -1,1 +1,1 @@
-{"name":"pi-spec-driven-development","private":true,"type":"module","dependencies":{"@shying/pi-graph":"0.2.0"}}
+{"name":"pi-spec-driven-development","private":true,"type":"module","dependencies":{"@shying/pi-graph":"0.2.0","beautiful-mermaid":"1.1.3"}}

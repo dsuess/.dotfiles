@@ -15,6 +15,8 @@ node pi/spec-driven-development/test-roles.mjs /opt/homebrew/bin/pi
 
 The RPC discovery test explicitly loads the worktree extension in a temporary profile. The role test uses the real graph engine, a loopback scripted provider, five real Pi child invocations, a separate checkout, private role sessions, and the candidate SRT controller with empty saved grants. Neither test uses your normal agent directory or model credentials. No test flag or installer is needed. The extension registers the command in every parent Pi, never in a subagent child. A routed parent also requires a ready workspace lease for its checkout.
 
+In the TUI, the draft, refinement questions, amended spec and final report open in a fullscreen viewer. Mermaid `flowchart` and `stateDiagram-v2` blocks are rendered as text diagrams. Enter accepts, Ctrl+G edits in the configured external editor (`externalEditor`, `$VISUAL` or `$EDITOR`), `e` uses Pi's built-in editor, and Esc rejects. Acceptance is blocked while a diagram cannot be rendered or does not fit the terminal. A model draft with such a diagram goes back to the model for up to two rewrites before it is reported instead. RPC clients keep the confirm dialog. `viewer.test.mjs` covers these paths.
+
 ### Opt-in live qualification (uses gateway credits)
 
 ```sh

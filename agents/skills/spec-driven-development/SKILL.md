@@ -7,7 +7,15 @@ description: Use for a requested code change when agreeing on observable behavio
 
 Stay in the parent conversation. First inspect the current behavior. For ambiguous goals, brainstorm the plausible directions and their consequences with the user. A large diff alone is not a reason to use this workflow.
 
-Present one short spec: the goal, what must remain unchanged, and one to three before/after observations that would convince the user it worked. Keep files, technical design, model selection and the implementation plan out of it. Resolve repository facts yourself and group user decisions. When the draft is ready for agreement, return the whole spec as your final answer inside a single `pi-outcome-spec` fenced block, with nothing outside it. The extension shows that exact text for explicit acceptance. Do not separately ask for approval in chat or treat opening this skill as agreement.
+Present one short Markdown spec with these sections:
+
+- `## Goal`: the observable outcome, in one or two sentences.
+- `## Scenarios`: one to three numbered Given/When/Then scenarios that would convince the user it worked, each followed by `Proof:` with a check that can be run and passes or fails.
+- `## Unchanged`: behavior that must stay the same.
+- `## Out of scope`
+- `## Assumptions`: reversible assumptions and any open questions.
+
+When the change involves a flow, a state change or relationships between parts, add a small Mermaid diagram in a `mermaid` fence. Use only `flowchart TD`, `flowchart LR` or `stateDiagram-v2`, with short labels, no notes, and at most about eight nodes. Prefer `flowchart TD` for longer chains. The diagram is rendered as text art in the terminal, and a diagram that does not render or fit is sent back to you to rewrite. Keep files, technical design, model selection and the implementation plan out of the spec. Resolve repository facts yourself and group user decisions. When the draft is ready for agreement, return the whole spec as your final answer inside a single `pi-outcome-spec` fenced block, with nothing outside it. The extension shows that exact text for explicit acceptance. Do not separately ask for approval in chat or treat opening this skill as agreement.
 
 After agreement, hand the accepted spec to the configured pi-spec-driven-development runner. If no qualified runner is available, say so and stop. Do not impersonate a worker or verifier or substitute an ordinary scout. Spec acceptance does not authorize a push, deployment, data loss or extra permissions.
 
