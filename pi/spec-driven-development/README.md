@@ -1,6 +1,6 @@
 # Spec-driven development: operation and qualification
 
-On a normal routed Pi launch, brainstorm the outcome in a saved conversation. For substantial changes, Pi can load `spec-driven-development` and present the exact draft. `/drive-with-spec` is the explicit alternative. No workflow child starts without agreement. Only one spec run may own a checkout at a time. Contention is reported before the approval dialog. For independent concurrent changes, start Pi at the roots of separate Git worktrees; Pi does not create them or transfer uncommitted changes for you. This lock coordinates workflow instances, not your editor or ordinary Pi sessions. Private workflow sessions and native checkpoints are stored under `~/.pi/private-spec-runs`, outside the Stow tree and denied to sandboxed tools. Production installation/deployment remains a separate host operation.
+In a parent Pi session, routed or unrouted, brainstorm the outcome in a saved conversation. For substantial changes, Pi can load `spec-driven-development` and present the exact draft. `/drive-with-spec` is the explicit alternative. No workflow child starts without agreement. Only one spec run may own a checkout at a time. Contention is reported before the approval dialog. For independent concurrent changes, start Pi at the roots of separate Git worktrees; Pi does not create them or transfer uncommitted changes for you. This lock coordinates workflow instances, not your editor or ordinary Pi sessions. Private workflow sessions and native checkpoints are stored under `~/.pi/private-spec-runs`, outside the Stow tree and denied to sandboxed tools. Production installation/deployment remains a separate host operation.
 
 From the feature worktree (not the deployed checkout), with the native Pi 1.7 executable:
 
@@ -13,7 +13,7 @@ node --test pi/spec-driven-development/*.test.mjs pi/agent/extensions/subagent/t
 node pi/spec-driven-development/test-roles.mjs /opt/homebrew/bin/pi
 ```
 
-The RPC discovery test explicitly loads the worktree extension in a temporary profile. The role test uses the real graph engine, a loopback scripted provider, five real Pi child invocations, a separate checkout, private role sessions, and the candidate SRT controller with empty saved grants. Neither test uses your normal agent directory or model credentials. No test flag or installer is needed. The extension registers the command only in a routed parent Pi.
+The RPC discovery test explicitly loads the worktree extension in a temporary profile. The role test uses the real graph engine, a loopback scripted provider, five real Pi child invocations, a separate checkout, private role sessions, and the candidate SRT controller with empty saved grants. Neither test uses your normal agent directory or model credentials. No test flag or installer is needed. The extension registers the command in every parent Pi, never in a subagent child. A routed parent also requires a ready workspace lease for its checkout.
 
 ### Opt-in live qualification (uses gateway credits)
 

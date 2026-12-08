@@ -7,12 +7,12 @@ import { inspectCandidate } from './candidate.mjs';
 import { runSubagent } from '../subagent/runtime.js';
 
 export default function (pi: ExtensionAPI) {
-  if (process.env.PI_SRT_ROUTING !== '1' || process.env.PI_SUBAGENT_CHILD === '1') return;
+  if (process.env.PI_SUBAGENT_CHILD === '1') return;
   let running: AbortController | undefined;
   pi.on('session_shutdown', () => running?.abort());
   async function drive(args: string, ctx: ExtensionContext) {
     if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive session');
-    if (process.env.PI_SRT_ROUTING !== '1' || !process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd) throw new Error('A ready routed workspace is required');
+    if (process.env.PI_SRT_ROUTING === '1' && (!process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd)) throw new Error('A ready routed workspace is required');
     const models = JSON.parse(await readFile(path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi/agent'), 'settings.json'), 'utf8')).workflowModels ?? {};
     for (const role of ['planner','worker','verifier']) {
       const id = models[role] ?? '', slash = id.indexOf('/');
