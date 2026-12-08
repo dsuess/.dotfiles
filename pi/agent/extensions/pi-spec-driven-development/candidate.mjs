@@ -14,6 +14,8 @@ export async function inspectCandidate(cwd) {
   const hash = createHash('sha256');
   const index = await git('ls-files','--stage','-z'); hash.update(index);
   const head = await git('rev-parse','--verify','HEAD'); hash.update(head);
+  // Gitlinks (submodules) are nested repositories: fingerprint them recursively.
+  const gitlinks = new Set(new TextDecoder().decode(index).split('\0').filter(e => e.startsWith('160000 ')).map(e => e.slice(e.indexOf('\t') + 1)));
   const paths = Object.create(null);
   for (const name of [...new Set(list)].sort()) {
     const file = path.join(cwd, name);
@@ -21,7 +23,11 @@ export async function inspectCandidate(cwd) {
     let fingerprint = 'absent';
     if (st) {
       const h = createHash('sha256');
-      if (st.isFile()) for await (const bytes of createReadStream(file)) h.update(bytes);
+      if (gitlinks.has(name) && st.isDirectory()) {
+        const nested = await lstat(path.join(file, '.git')).then(() => inspectCandidate(file), e => { if (e.code === 'ENOENT') return undefined; throw e; });
+        if (nested) for (const [sub, print] of Object.entries(nested.paths)) paths[`${name}/${sub}`] = print;
+        h.update(nested ? nested.fingerprint : 'uninitialized');
+      } else if (st.isFile()) for await (const bytes of createReadStream(file)) h.update(bytes);
       else if (st.isSymbolicLink()) h.update(await readlink(file, {encoding:'buffer'}));
       else throw new Error(`Cannot verify unsupported candidate path: ${name}`);
       fingerprint = `${st.mode}:${h.digest('hex')}`;
