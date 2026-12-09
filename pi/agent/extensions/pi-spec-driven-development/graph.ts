@@ -40,7 +40,7 @@ export async function runGraph(spec: string, turn: Turn, signal?: AbortSignal, r
       if (role === 'worker') {
         values.questions = [...new Set([...(state.questions as string[] ?? []), ...r.questions])];
         if (r.replan !== undefined && (typeof r.replan !== 'string' || !r.replan.trim())) throw new Error('Invalid replan request');
-        if (r.replan && state.planConstraint) throw new Error('Blocked: repeated replan request');
+        if (r.replan && state.planConstraint) throw new Error(`Blocked: repeated replan request: ${r.replan.trim()}`);
         values.needsReplan = Boolean(r.replan);
         if (r.replan) values.planConstraint = r.replan;
       }

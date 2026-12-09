@@ -36,6 +36,18 @@ test('implementation constraint returns to the original planner; repairs reuse t
   assert.equal(result.disposition,'verified');
 });
 
+test('a repeated replan stops with the current blocker and dispatches no verifier', async () => {
+  const order = [];
+  await assert.rejects(runGraph('test', async role => {
+    order.push(role);
+    return { output: role === 'planner' ? 'plan' : JSON.stringify({
+      summary: 'blocked before implementation', questions: [],
+      replan: order.length === 2 ? 'Check the audit inputs' : 'Supply the audited upstream URL and SHA',
+    }), evidence: [] };
+  }), /worker: Blocked: repeated replan request: Supply the audited upstream URL and SHA/);
+  assert.deepEqual(order, ['planner', 'worker', 'planner', 'worker']);
+});
+
 test('accept a single fenced JSON report but never extract a verdict from prose', async () => {
   const report = JSON.stringify({summary:'checked', questions:[], observations:[observation],findings:[], correctness:'pass',minimality:'pass'});
   const run = (wrap) => runGraph('test', async role => ({ output: role === 'planner' ? 'plan' : wrap(report), evidence:[proof] }));

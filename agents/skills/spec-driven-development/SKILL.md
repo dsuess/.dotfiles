@@ -13,7 +13,7 @@ Present one short Markdown spec with these sections:
 - `## Scenarios`: one to three numbered Given/When/Then scenarios that would convince the user it worked, each followed by `Proof:` with a check that can be run and passes or fails.
 - `## Unchanged`: behavior that must stay the same.
 - `## Out of scope`
-- `## Assumptions`: reversible assumptions and any open questions.
+- `## Assumptions`: reversible assumptions and any open questions. Include the minimum verified facts needed to act on prior decisions that are not discoverable from the checkout, such as an already-agreed upstream URL, exact revision, and relevant audit findings. The private roles get the accepted spec, not the parent conversation; do not refer to an audit, decision, or artifact they cannot access.
 
 When the change involves a flow, a state change or relationships between parts, add a small Mermaid diagram in a `mermaid` fence. Use only `flowchart TD`, `flowchart LR` or `stateDiagram-v2`, with short labels, no notes, and at most about eight nodes. Prefer `flowchart TD` for longer chains. The diagram is rendered as text art in the terminal, and a diagram that does not render or fit is sent back to you to rewrite. Keep files, technical design, model selection and the implementation plan out of the spec. Resolve repository facts yourself and group user decisions. When the draft is ready for agreement, return the whole spec as your final answer inside a single `pi-outcome-spec` fenced block, with nothing outside it. The extension shows that exact text for explicit acceptance. Do not separately ask for approval in chat or treat opening this skill as agreement.
 
