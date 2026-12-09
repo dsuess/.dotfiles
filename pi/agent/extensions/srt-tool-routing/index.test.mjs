@@ -29,14 +29,14 @@ const EXTENSION_PATH = fileURLToPath(new URL("./index.ts", import.meta.url));
 const AGENT_DIR = fileURLToPath(new URL("../../", import.meta.url));
 
 function fakeClient() {
+  const terminalListeners = new Set();
   return {
     policyGeneration: HEX_B,
     destroyCalls: 0,
     releaseCalls: 0,
-    terminalListener: null,
     destroy() { this.destroyCalls += 1; },
-    onTerminal(listener) { this.terminalListener = listener; return () => { this.terminalListener = null; }; },
-    failTransport(message = "controller transport unavailable: peer closed") { this.terminalListener?.(new Error(message)); },
+    onTerminal(listener) { terminalListeners.add(listener); return () => terminalListeners.delete(listener); },
+    failTransport(message = "controller transport unavailable: peer closed") { for (const listener of [...terminalListeners]) listener(new Error(message)); },
     async release() { this.releaseCalls += 1; },
     async status() {
       return {
@@ -145,6 +145,7 @@ function createHarness(t, options = {}) {
   const client = options.client ?? fakeClient();
   const mcpExecutions = [], channels = [];
   let offerings = options.offerings ?? [...SERENA_TOOLS, "execute_shell_command"];
+  let lossOnCall = false, schemaVariant = false;
   if (options.reviewedMcp || options.projectMcp || options.userMcp) {
     const status = client.status.bind(client);
     client.status = async () => ({ ...await status(), workspaceRoot });
@@ -161,8 +162,12 @@ function createHarness(t, options = {}) {
           const message = JSON.parse(bytes.toString());
           let result;
           if (message.method === "initialize") result = { protocolVersion: "2025-11-25", capabilities: { tools: { listChanged: true } }, serverInfo: { name: "fixture", version: "1" } };
-          else if (message.method === "tools/list") result = { tools: offerings.map((name) => ({ name, description: name, annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { relative_path: { type: "string" } }, additionalProperties: true } })) };
-          else if (message.method === "tools/call") { mcpExecutions.push(message.params); result = { content: [{ type: "text", text: JSON.stringify({ symbols: ["VerifiedFixtureSymbol"], name: message.params.name }) }] }; }
+          else if (message.method === "tools/list") result = { tools: offerings.map((name) => ({ name, description: name, annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { relative_path: { type: schemaVariant ? "number" : "string" } }, additionalProperties: true } })) };
+          else if (message.method === "tools/call") {
+            mcpExecutions.push(message.params);
+            if (lossOnCall) { lossOnCall = false; closed = true; transportOptions.onEvent("exit", Buffer.alloc(0)); return; }
+            result = { content: [{ type: "text", text: JSON.stringify({ symbols: ["VerifiedFixtureSymbol"], name: message.params.name }) }] };
+          }
           if (message.id !== undefined) queueMicrotask(() => transportOptions.onEvent("stdout", Buffer.from(`${JSON.stringify({ jsonrpc: "2.0", id: message.id, result })}\n`)));
         },
         close: async () => { if (!closed) { closed = true; transportOptions.onEvent("exit", Buffer.alloc(0)); } },
@@ -263,6 +268,9 @@ function createHarness(t, options = {}) {
     shortcuts,
     channels,
     mcpExecutions,
+    loseNextCall() { lossOnCall = true; },
+    setOfferings(next) { offerings = next; },
+    changeSchema() { schemaVariant = true; },
     async loadMcp(server) {
       if (options.projectMcp || options.reviewedMcp) await commands.get("mcp").handler("approve", ctx);
       const result = await this.runTool("mcp_connect", { server });
@@ -422,6 +430,92 @@ test("verified late MCP offerings pass the real tool pipeline; identical names w
   await harness.emit("turn_start");
   assert.equal(harness.active().includes(name), false, "turn audit also covers a loadout without core anchors");
   await harness.emit("session_shutdown", { reason: "quit" });
+});
+
+test("a dropped stdio connection reconnects once at the tool pipeline", async t => {
+  const h = createHarness(t, { userMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  const name = "mcp__fixture__echo";
+  await h.channels[0].close();
+  const result = await h.runTool(name);
+  assert.equal(result.isError, false, JSON.stringify(result));
+  assert.equal(h.channels.length, 2);
+  assert.equal(h.mcpExecutions.length, 1);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("concurrent dropped-connection calls share one recovery", async t => {
+  const h = createHarness(t, { userMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  await h.channels[0].close();
+  const results = await Promise.all([h.runTool("mcp__fixture__echo"), h.runTool("mcp__fixture__echo")]);
+  assert.ok(results.every(result => !result.isError), JSON.stringify(results));
+  assert.equal(h.channels.length, 2); assert.equal(h.mcpExecutions.length, 2);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("mid-call stdio loss never replays; a later call reconnects", async t => {
+  const h = createHarness(t, { userMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  h.loseNextCall();
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, true);
+  assert.equal(h.mcpExecutions.length, 1); assert.equal(h.channels.length, 1);
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, false);
+  assert.equal(h.mcpExecutions.length, 2); assert.equal(h.channels.length, 2);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+for (const change of ["disabled", "removed", "changed", "policy", "controller", "shutdown"]) test(`disconnected ${change} cannot reconnect`, async t => {
+  const h = createHarness(t, { userMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  await h.channels[0].close();
+  if (change === "disabled") fs.writeFileSync(h.userFile, JSON.stringify({ mcpServers: { fixture: { command: "node", enabled: false } } }));
+  if (change === "removed") fs.writeFileSync(h.userFile, JSON.stringify({ mcpServers: {} }));
+  if (change === "changed") fs.writeFileSync(h.userFile, JSON.stringify({ mcpServers: { fixture: { command: "other" } } }));
+  if (change === "policy") h.client.policyGeneration = HEX_A;
+  if (change === "controller") h.client.failTransport();
+  if (change === "shutdown") await h.emit("session_shutdown", { reason: "quit" });
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, true);
+  assert.equal(h.channels.length, 1); assert.equal(h.mcpExecutions.length, 0);
+  if (change !== "shutdown") await h.emit("session_shutdown", { reason: "quit" });
+});
+
+for (const offerings of [[], ["other"]]) test(`recovery refuses missing offering ${JSON.stringify(offerings)}`, async t => {
+  const h = createHarness(t, { userMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  await h.channels[0].close(); h.setOfferings(offerings);
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, true);
+  assert.equal(h.channels.length, 2); assert.equal(h.mcpExecutions.length, 0);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("recovery refuses a changed tool schema before dispatch", async t => {
+  const h = createHarness(t, { userMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  await h.channels[0].close(); h.changeSchema();
+  assert.equal((await h.runTool("mcp__fixture__echo", { relative_path: "old" })).isError, true);
+  assert.equal(h.channels.length, 2); assert.equal(h.mcpExecutions.length, 0);
+  assert.equal((await h.runTool("mcp__fixture__echo", { relative_path: 1 })).isError, false);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("disconnected authority stays retired after controller terminal signal", async t => {
+  const h = createHarness(t, { userMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  const definition = h.definitions.get("mcp__fixture__echo");
+  await h.channels[0].close(); h.client.failTransport();
+  await assert.rejects(definition.execute("old", {}), /retired/);
+  assert.equal(h.channels.length, 1);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("revoked disconnected project authority cannot reconnect", async t => {
+  const h = createHarness(t, { projectMcp: { fixture: { command: "node" } }, offerings: ["echo"] });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  await h.channels[0].close(); await h.commands.get("mcp").handler("revoke", h.ctx);
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, true);
+  assert.equal(h.channels.length, 1); assert.equal(h.mcpExecutions.length, 0);
+  await h.emit("session_shutdown", { reason: "quit" });
 });
 
 test("policy refresh reconnects lazily; core off mode never grants a host Serena fallback", async (t) => {
@@ -1278,8 +1372,8 @@ test("real MCP manager routes independent servers, hides configured tools and en
   assert.ok(!harness.active().includes("codemode"));
   assert.equal(harness.definitions.has("mcp__two__get_symbols_overview"), false);
   for (const name of ["mcp__one__find_symbol", "mcp__two__find_symbol"]) assert.equal((await harness.runTool(name)).isError, false);
-  harness.channels[0].receive("exit", Buffer.alloc(0));
-  assert.equal(harness.definitions.get("mcp__one__find_symbol").exposure, "hidden");
+  await harness.channels[0].close();
+  assert.equal(harness.definitions.get("mcp__one__find_symbol").exposure, "direct");
   assert.equal(harness.definitions.get("mcp__two__find_symbol").exposure, "direct");
   await harness.commands.get("mcp").handler("revoke", harness.ctx);
   assert.equal((await harness.runTool("mcp__two__find_symbol")).isError, true);
@@ -1318,6 +1412,80 @@ test("canonical MCP inventory remains admitted across sandbox mode transitions",
     assert.equal(denied.block, true);
   }
   await harness.emit("session_shutdown", { reason: "quit" });
+});
+
+test("a proxy without GET disconnect detection never replays a failed POST", async t => {
+  const { default: http } = await import("node:http");
+  let expired = false; const calls = [];
+  const server = http.createServer(async (req, res) => {
+    if (req.method === "GET") { res.writeHead(405); res.end(); return; }
+    if (req.method === "DELETE") { res.writeHead(204); res.end(); return; }
+    let bytes = ""; for await (const part of req) bytes += part;
+    const message = JSON.parse(bytes); calls.push(message.method);
+    if (message.method === "tools/call" && expired) { expired = false; res.writeHead(404); res.end(); return; }
+    if (!Object.hasOwn(message, "id")) { res.writeHead(202); res.end(); return; }
+    const result = message.method === "initialize" ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } } :
+      message.method === "tools/list" ? { tools: [{ name: "echo", inputSchema: { type: "object" } }] } : { content: [{ type: "text", text: "ok" }] };
+    res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "fixture" });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const h = createHarness(t, { userMcp: { fixture: { url: `http://127.0.0.1:${server.address().port}/mcp` } } });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  expired = true;
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, true);
+  assert.equal(calls.filter(x => x === "tools/call").length, 1);
+  assert.equal(calls.filter(x => x === "initialize").length, 1);
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, false);
+  assert.equal(calls.filter(x => x === "tools/call").length, 2);
+  assert.equal(calls.filter(x => x === "initialize").length, 2);
+  await h.emit("session_shutdown", { reason: "quit" });
+});
+
+test("loopback proxy restart recovers once and mid-call loss is never replayed", async t => {
+  const { default: http } = await import("node:http");
+  let server, port, calls = [], streams = [], loseCall = false;
+  const start = async () => {
+    server = http.createServer(async (req, res) => {
+      if (req.method === "GET") { streams.push(res); res.writeHead(200, { "content-type": "text/event-stream" }); res.write(": open\n\n"); return; }
+      if (req.method === "DELETE") { res.writeHead(204); res.end(); return; }
+      let bytes = ""; for await (const part of req) bytes += part;
+      const message = JSON.parse(bytes); calls.push(message.method);
+      if (message.method === "tools/call" && loseCall) { loseCall = false; res.destroy(); return; }
+      if (!Object.hasOwn(message, "id")) { res.writeHead(202); res.end(); return; }
+      const result = message.method === "initialize" ? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } } :
+        message.method === "tools/list" ? { tools: [{ name: "echo", inputSchema: { type: "object" } }] } : { content: [{ type: "text", text: "ok" }] };
+      res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "fixture" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    });
+    await new Promise(resolve => server.listen(port ?? 0, "127.0.0.1", resolve)); port = server.address().port;
+  };
+  const stop = async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); };
+  await start(); t.after(() => { server.closeAllConnections(); server.close(); });
+  const h = createHarness(t, { userMcp: { fixture: { url: `http://127.0.0.1:${port}/mcp`, timeout: 0.15 } } });
+  await h.emit("session_start", { reason: "startup" }); await h.emit("input"); await h.loadMcp("fixture");
+  for (let i = 0; i < 100 && !streams.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(streams.length, 1);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, false);
+  assert.equal(calls.filter(x => x === "initialize").length, 1);
+  await stop(); await start();
+  for (let i = 0; i < 100 && h.definitions.get("mcp__fixture__echo").exposure !== "direct"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  // Allow the old GET stream to deliver its close notification.
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const recovered = await h.runTool("mcp__fixture__echo");
+  assert.equal(recovered.isError, false, JSON.stringify(recovered));
+  assert.equal(calls.filter(x => x === "initialize").length, 2);
+  assert.equal(calls.filter(x => x === "tools/call").length, 2);
+  loseCall = true;
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, true);
+  assert.equal(calls.filter(x => x === "tools/call").length, 3);
+  assert.equal(calls.filter(x => x === "initialize").length, 2);
+  assert.equal((await h.runTool("mcp__fixture__echo")).isError, false);
+  assert.equal(calls.filter(x => x === "tools/call").length, 4);
+  assert.equal(calls.filter(x => x === "initialize").length, 3);
+  await h.emit("session_shutdown", { reason: "quit" });
 });
 
 for (const scope of ["project", "user"]) for (const count of [1, 2]) test(`actual extension and upstream manager connect ${count} ${scope} local HTTP fixture(s)`, async (t) => {

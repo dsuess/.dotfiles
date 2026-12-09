@@ -14,7 +14,7 @@ export function retainReloadPolicy(sessionManager, reason, state) {
 }
 
 /** Explicit trusted command actions only. This service is never a model tool. */
-export function createClientPolicyService({ client, configuration, control, publish = () => {} }) {
+export function createClientPolicyService({ client, configuration, control, publish = () => {}, beforeActivate = async () => {} }) {
   let effective = client.effectiveSnapshot;
   let blockedReason = null;
   function block(reason) {
@@ -22,6 +22,7 @@ export function createClientPolicyService({ client, configuration, control, publ
     control.blockSandbox(reason);
   }
   async function activate(saved, prepared) {
+    await beforeActivate();
     await client.activatePolicy(prepared, saved);
     effective = saved;
   }

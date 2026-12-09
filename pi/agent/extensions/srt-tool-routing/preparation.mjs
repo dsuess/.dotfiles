@@ -12,9 +12,9 @@ export function preparationLabel(states) {
 export function observeConnection(transport, changed) {
   const requests = new Map();
   const send = transport.send.bind(transport);
-  transport.send = async message => {
+  transport.send = async (message, options) => {
     if (message.id !== undefined && ["initialize", "tools/list"].includes(message.method)) requests.set(message.id, message.method);
-    return send(message);
+    return send(message, options);
   };
   transport.onMessage(message => {
     const method = requests.get(message.id);

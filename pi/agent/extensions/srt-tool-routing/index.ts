@@ -473,7 +473,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
             policyService = createClientPolicyService({ client: activeClient,
               configuration: filesystemConfiguration = createAsyncFilesystemConfiguration({ home: os.homedir(), workspaceRoot,
                 controllerRoot: path.dirname(requiredString(env.PI_SRT_ROUTING_SOCKET ?? connected.manifest?.socketPath, "controller socket")) }),
-              control, publish: (next: any) => publishStatus(next),
+              control, publish: (next: any) => publishStatus(next), beforeActivate: async () => { await routedMcp?.close(); },
             });
             await policyService.restore(retainedPolicy);
             verifyEffectivePolicy = policyService.verify;

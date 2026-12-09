@@ -76,6 +76,20 @@ test("trusted actions prepare before disk commit, activate current client, and l
   assert.ok(f.policies.capture(f.connection).policy.filesystem.allowWrite.includes(path.join(f.root, "workspace")));
 });
 
+test("policy activation awaits routed MCP retirement before controller activation", async t => {
+  const f = await fixture(t);
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const service = createClientPolicyService({ client: f.client, configuration: f.configuration, control: f.control,
+    beforeActivate: async () => { f.calls.push("mcp.retire"); await waiting; } });
+  f.calls.length = 0;
+  const activation = service.reloadGrants(f.ctx);
+  while (!f.calls.includes("mcp.retire")) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls.includes("policy.activate"), false);
+  release(); await activation;
+  assert.ok(f.calls.indexOf("mcp.retire") < f.calls.indexOf("policy.activate"));
+});
+
 test("invalid preparation, validation, and stale commit leave saved/effective policy unchanged", async (t) => {
   const f = await fixture(t), before = await f.service.status(), bytes = fs.readFileSync(f.configPath);
   await assert.rejects(f.service.addGrant("rw", "~/.ssh", f.ctx), /credential|exist/);

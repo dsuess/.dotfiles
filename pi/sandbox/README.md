@@ -26,7 +26,15 @@ The loader selects only that eligible server, waits for protocol/tool discovery,
 and declares its non-hidden tools for the next model request without `/reload`.
 Repeated loads reuse the session connection. Loads are serialized; cancellation
 retires an in-progress attempt, and connection setup is bounded to at most 60s
-(or a smaller configured timeout). No idle eviction is performed.
+(or a smaller configured timeout). An established HTTP event stream has no idle
+expiry; setup and individual requests retain their deadlines. If a connected
+transport drops, the next call to a previously loaded tool rechecks current
+authority and reconnects on demand. Concurrent calls share that recovery. The
+fresh offering must still match the original tool identity and schema. A call
+already sent when the connection drops is never replayed; if a proxy does not
+report a disconnect, its first failing call is not retried. No prompt or
+background task reconnects a server. Revocation, configuration or policy changes,
+controller loss, reload and shutdown retire the old authority instead.
 
 Interactive project approval may appear after the UI is usable; cancellation
 grants nothing and does not hold core execution or independent user loading.
@@ -58,7 +66,7 @@ proof, and sandbox green is not whole-session readiness.
 
 Sandbox filesystem, environment, and Docker restrictions apply while sandboxing is on. Core routing provenance and runtime integrity checks remain mandatory in both modes. The trusted controller remains sandbox-only, even when one client selects host execution.
 
-- Every routed built-in slot must come from the canonical user-scoped SRT routing extension. Known host adapters use name-based admission without manual package provenance checks. Missing host adapters do not block startup. Host extensions already run with host permissions. Routed MCP tools require saved workspace approval and a live, policy-bound sandbox transport. Unknown tools and source-spoofed core tools remain denied.
+- Every routed built-in slot must come from the canonical user-scoped SRT routing extension. Known host adapters use name-based admission without manual package provenance checks. Missing host adapters do not block startup. Host extensions already run with host permissions. Routed MCP tools require eligible user configuration or saved project approval and a policy-bound transport; after a disconnect their declarations retain only revalidated, on-demand recovery authority. Unknown tools and source-spoofed core tools remain denied.
 - Tool parameter schemas and host-adapter package versions can change without an admission-list update. The `sbx` release number and commit can also change. Runtime behavior establishes compatibility. The canary verifies routing ownership, daemon health, authentication, diagnostics, SSH-agent settings, policy, MCP, templates, sidecar fields, and the Docker Engine dial. Incompatible Docker behavior blocks sidecar use. Core SRT file and shell routing remains active.
 - Artifact and integrity pins remain. The Docker shell template digest identifies the reviewed sidecar image. Capability protocol versions and controller source digests protect host/guest coherence. The SRT lockfile and verified patch preimages and postimages protect dependency and patch integrity.
 - The controller uses a private, versioned capability descriptor and mode-0600 manifest. The manifest stores only a token digest.

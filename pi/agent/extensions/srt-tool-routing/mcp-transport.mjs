@@ -4,10 +4,11 @@ const closedError = () => new Error("Sandboxed MCP transport is closed; requests
 
 /** MCP's exported transport contract, backed exclusively by ControllerClient. */
 export class RoutedMcpTransport {
-  constructor({ connect, validate, onRetire = () => {} }) {
+  constructor({ connect, validate, onRetire = () => {}, onAuthorityLost = () => {} }) {
     this.connect = connect;
     this.validate = validate;
     this.onRetire = onRetire;
+    this.onAuthorityLost = onAuthorityLost;
     this.listeners = { message: new Set(), error: new Set(), close: new Set() };
     this.buffer = Buffer.alloc(0);
     this.stderrBuffer = Buffer.alloc(0);
@@ -39,7 +40,7 @@ export class RoutedMcpTransport {
       const launch = await this.validate(); // Revalidate at every fresh connection.
       if (this.closed) throw closedError();
       this.client = client;
-      this.removeTerminal = client.onTerminal((error) => this.fail(error));
+      this.removeTerminal = client.onTerminal((error) => { this.onAuthorityLost(); this.fail(error); });
       this.channel = await client.openProcess(launch.argv, { cwd: launch.cwd, env: launch.env, onEvent: (name, data) => this.receive(name, data) });
       if (this.closed) { await this.channel.close(); throw closedError(); }
     } catch (error) { this.fail(error); throw error; }
@@ -106,10 +107,11 @@ export class RoutedMcpTransport {
     this.onRetire();
     this.emit("close");
   }
-  async close() {
-    if (this.closed) return;
+  close() {
+    if (this.closing) return this.closing;
     this.finish(); // Revoke tool authority before waiting for process cleanup.
-    await this.channel?.close();
+    this.closing = Promise.resolve().then(() => this.channel?.close());
+    return this.closing;
   }
 }
 

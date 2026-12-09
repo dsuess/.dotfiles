@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { observeConnection } from "./preparation.mjs";
+test("observation forwards request cancellation options", async () => {
+ const controller = new AbortController(); let received;
+ const transport = { send: async (_message, options) => { received = options; }, onMessage() {}, onError() {}, onClose() {} };
+ observeConnection(transport, () => {});
+ await transport.send({ id: 1, method: "initialize" }, { signal: controller.signal });
+ assert.equal(received.signal, controller.signal);
+});
 for (const tools of [false, true]) test(`transport readiness requires protocol completion (tools=${tools})`, async () => {
  const listeners = {}, states = [];
  const transport = { send: async () => {}, onMessage(fn) { listeners.message = fn; }, onError(fn) { listeners.error = fn; }, onClose(fn) { listeners.close = fn; } };

@@ -32,28 +32,58 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
   };
   let retired = false;
   const transports = new Map();
+  const authorityWatch = new Map();
   const records = new Map();
-  const live = (record) => Boolean(record && record.desiredDirect && transports.get(record.server.entry.name) === record.transport && !record.transport.closed && record.transport.channel && record.transport.channel.policyGeneration === record.transport.client.policyGeneration);
+  const withdrawing = new Set();
+  const eligible = record => Boolean(record && !retired && record.desiredDirect &&
+    record.generation === record.transport.client?.policyGeneration);
+  const live = record => Boolean(eligible(record) && transports.get(record.server.entry.name) === record.transport && !record.transport.closed && record.transport.channel?.policyGeneration === record.generation);
+  // The manager's label identifies the original unsanitized server/tool pair.
+  // Compare schemas and annotations too: a changed offering cannot receive a
+  // call prepared against an older declaration.
+  const signature = definition => ({ label: definition.label, parameters: definition.parameters, outputSchema: definition.outputSchema, annotations: definition.annotations });
+  const compatible = (a, b) => Boolean(eligible(a) && eligible(b) && same(a.server, b.server) && same(signature(a.definition), signature(b.definition)));
+  const invalidate = name => {
+    for (const record of records.values()) if (record.server.entry.name === name && record.desiredDirect) {
+      record.desiredDirect = false; register(record);
+    }
+    onToolsChanged();
+  };
   const validateServer = async server => {
-    await approval.validate(server);
-    if (retired) throw new Error("Routed MCP runtime retired");
+    try {
+      await approval.validate(server);
+      if (retired) throw new Error("Routed MCP runtime retired");
+    } catch (error) { invalidate(server.entry.name); throw error; }
   };
 
   const register = (record) => {
-    const exposure = live(record) ? "direct" : "hidden";
+    const exposure = eligible(record) ? "direct" : "hidden";
     pi.registerTool({ ...record.definition, exposure, prepareLoadout, execute: async (...args) => {
-      if (records.get(record.definition.name) !== record || !live(record)) throw new Error("Routed MCP tool authority is retired");
+      let current = records.get(record.definition.name);
+      if (!compatible(record, current)) throw new Error("Routed MCP tool authority is retired");
       try { await validateServer(record.server); }
       catch (error) { void record.transport.close().catch(() => {}); throw error; }
-      if (records.get(record.definition.name) !== record || !live(record)) throw new Error("Routed MCP tool authority retired during validation");
-      return record.definition.execute(...args);
+      if (!live(current)) {
+        await selectServer(record.server.entry.name, args[4] ?? context, args[2], false, record);
+        current = records.get(record.definition.name);
+      }
+      if (!compatible(record, current) || !live(current)) throw new Error("Routed MCP tool is missing, changed, hidden, or retired");
+      await validateServer(record.server);
+      if (!compatible(record, current) || !live(current) || records.get(record.definition.name) !== current) throw new Error("Routed MCP tool authority retired during validation");
+      // Never retry after entering the manager's execute function.
+      return current.definition.execute(...args);
     } });
   };
   const retire = (transport) => {
     for (const record of records.values()) if (record.transport === transport) register(record);
     onToolsChanged();
   };
-  const close = async () => { await Promise.all([...transports.values()].map((transport) => transport.close())); };
+  const close = async () => {
+    for (const name of selected.keys()) invalidate(name);
+    for (const unsubscribe of authorityWatch.values()) unsubscribe?.();
+    authorityWatch.clear();
+    await Promise.all([...transports.values()].map((transport) => transport.close()));
+  };
   const ensureStarted = (ctx) => {
     if (retired) return Promise.reject(new Error("Routed MCP runtime retired"));
     if (!initialization) initialization = (async () => {
@@ -70,7 +100,7 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
   // Serialize manager registration changes, including simultaneous model calls.
   // Repeated requests reuse the completed connection; failed attempts are retried
   // only by another explicit request, never by an ordinary prompt.
-  const selectServer = (name, ctx, signal, force = false) => {
+  const selectServer = (name, ctx, signal, force = false, recovery = null) => {
     const task = selectionQueue.then(async () => {
       signal?.throwIfAborted();
       if (!allowConnect) throw new Error("MCP connections are unavailable in this child tool allowlist");
@@ -80,6 +110,11 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
       signal?.throwIfAborted();
       const server = approval.load(ctx).servers.find(candidate => candidate.entry.name === name);
       const previous = transports.get(name);
+      if (recovery && (!eligible(recovery) || !same(recovery.server, server))) {
+        invalidate(name);
+        await previous?.close();
+        throw new Error("Routed MCP tool authority is retired or server configuration changed");
+      }
       if (!server) {
         await previous?.close();
         selected.delete(name);
@@ -93,9 +128,14 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
       // Withdraw the old manager entry before adding its replacement, even when
       // its config is identical (connection failure or policy retirement).
       if (old) {
+        if (!recovery) invalidate(name);
+        authorityWatch.get(name)?.();
+        authorityWatch.delete(name);
         await previous?.close();
         selected.delete(name);
-        await registrationsChanged?.({ type: "mcp_servers_change" }, ctx);
+        if (recovery) withdrawing.add(name);
+        try { await registrationsChanged?.({ type: "mcp_servers_change" }, ctx); }
+        finally { withdrawing.delete(name); }
       }
       signal?.throwIfAborted();
       await validateServer(server);
@@ -110,6 +150,15 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
         await validateServer(server);
         const transport = transports.get(name);
         if (!transport || transport.closed || connections.get(name) !== "connected") throw new Error(`MCP server "${name}" failed to connect. Inspect /mcp and retry mcp_connect when ready.`);
+        if (recovery && (!eligible(recovery) || recovery.generation !== transport.client.policyGeneration)) throw new Error("Routed MCP policy authority retired during recovery");
+        authorityWatch.get(name)?.();
+        authorityWatch.set(name, transport.client.onTerminal?.(() => invalidate(name)));
+        if (recovery) {
+          for (const record of records.values()) if (record.server.entry.name === name && record.transport !== transport) {
+            record.desiredDirect = false; register(record);
+          }
+          onToolsChanged();
+        }
       } catch (error) {
         await transports.get(name)?.close();
         selected.delete(name);
@@ -193,7 +242,7 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
           if (!ctx.hasUI || ctx.mode !== "tui") throw new Error("Routed MCP revocation requires an interactive terminal session");
           await ctx.waitForIdle?.();
           await approval.revoke();
-          await Promise.all([...transports.values()].filter((transport) => transport.server.entry.scope === "project").map((transport) => transport.close()));
+          await Promise.all([...transports.values()].filter((transport) => transport.server.entry.scope === "project").map((transport) => { invalidate(transport.server.entry.name); return transport.close(); }));
           ctx.ui.notify(await approval.status(), "info");
           return;
         }
@@ -217,20 +266,21 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
     // Manager refreshes may withdraw only their own declarations, never reset
     // core tools, host adapters, or another server's independently live tools.
     const wanted = new Set(requested);
-    pi.setActiveTools(pi.getActiveTools().filter((name) => !records.has(name) || wanted.has(name) || live(records.get(name))));
+    pi.setActiveTools(pi.getActiveTools().filter((name) => !records.has(name) || wanted.has(name) || eligible(records.get(name))));
   };
   facade.registerTool = (definition) => {
     const transport = [...transports.values()].find((candidate) => definition.name.startsWith(prefix(candidate.server.entry.name)));
     if (!transport) return; // No resources or discovery plumbing.
     const previous = records.get(definition.name);
     if (definition.exposure === "hidden") {
-      // Upstream uses hideTools on reconnect; never bind a withdrawal to a new
-      // channel or resurrect a withdrawn offering during declaration refresh.
+      // The manager withdraws every old definition while replacing its server.
+      // Actual hidden/missing offerings from the new list still revoke it.
+      if (withdrawing.has(transport.server.entry.name)) return;
       if (previous) { previous.desiredDirect = false; register(previous); onToolsChanged(); }
       return;
     }
     if (transport.closed || definition.exposure !== "direct") return;
-    const record = { definition, desiredDirect: true, transport, server: transport.server, cwd: transport.cwd };
+    const record = { definition, desiredDirect: true, transport, server: transport.server, cwd: transport.cwd, generation: transport.client.policyGeneration };
     records.set(definition.name, record);
     register(record);
     onToolsChanged();
@@ -254,7 +304,7 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
       const previous = transports.get(entry.name);
       if (previous && !previous.closed) throw new Error("Routed MCP previous process must retire before reconnect");
       const Transport = server.launch.url ? ApprovedHttpTransport : RoutedMcpTransport;
-      const next = new Transport({ connect, createHttpTransport, timeoutMs: Math.max(1, Math.ceil(Math.min((entry.config.timeout ?? 60) * 1000, 60_000))), validate: () => validateServer(server).then(() => server.launch), onRetire: () => retire(next) });
+      const next = new Transport({ connect, createHttpTransport, timeoutMs: Math.max(1, Math.ceil(Math.min((entry.config.timeout ?? 60) * 1000, 60_000))), validate: () => validateServer(server).then(() => server.launch), onRetire: () => retire(next), onAuthorityLost: () => invalidate(entry.name) });
       connections.set(entry.name, "connecting");
       publishPreparation();
       observeConnection(next, state => {
@@ -272,17 +322,17 @@ export function installReviewedMcp(pi, { factory, connect, createHttpTransport, 
     isAdmitted: (tool) => {
       if (tool.name === loader.name) return allowConnect && !retired && tool.parameters === loader.parameters && tool.exposure === "direct";
       const record = records.get(tool.name);
-      return Boolean(live(record) && tool.parameters === record.definition.parameters && tool.exposure === "direct");
+      return Boolean(eligible(record) && tool.parameters === record.definition.parameters && tool.exposure === "direct");
     },
     validateCurrent: async () => {
       let valid = false;
       for (const transport of transports.values()) {
-        if (transport.closed) continue;
         try {
           await validateServer(transport.server);
-          if (transport.channel && transport.channel.policyGeneration !== transport.client.policyGeneration) throw new Error("Routed MCP policy generation retired");
-          valid = true;
-        } catch { void transport.close().catch(() => {}); }
+          const bound = [...records.values()].find(record => record.transport === transport && record.desiredDirect);
+          if (bound && bound.generation !== transport.client?.policyGeneration) throw new Error("Routed MCP policy generation retired");
+          if (!transport.closed) valid = true;
+        } catch { invalidate(transport.server.entry.name); void transport.close().catch(() => {}); }
       }
       return valid;
     },

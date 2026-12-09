@@ -92,9 +92,10 @@ test("definition identity, live generation and per-server retirement bind author
   assert.equal(f.integration.isAdmitted({ ...definition, parameters: {} }), false);
   await definition.execute(); assert.equal(calls, 1);
   await first.close();
-  assert.equal(f.definitions.get(definition.name).exposure, "hidden");
+  assert.equal(f.definitions.get(definition.name).exposure, "direct");
   assert.equal(f.definitions.get("mcp__two__inspect").exposure, "direct");
-  await assert.rejects(definition.execute(), /retired/); assert.equal(calls, 1);
+  // The fake manager does not offer the tool again on reconnect.
+  await assert.rejects(definition.execute(), /missing|retired/); assert.equal(calls, 1);
   f.client.policyGeneration = "b".repeat(64); await f.integration.validateCurrent();
   assert.equal(f.definitions.get("mcp__two__inspect").exposure, "hidden");
 });
@@ -121,6 +122,24 @@ test("approved Serena offerings need no planning exception; withdrawals stay ret
   assert.equal(f.definitions.get(name).exposure, "direct");
   f.facade.registerTool({ ...offering(name), exposure: "hidden" }); f.integration.syncDeclarations();
   assert.equal(f.definitions.get(name).exposure, "hidden");
+});
+
+test("recovery awaits old process cleanup before opening a replacement", async t => {
+  const f = await fixture(t); const first = await f.connect("one");
+  f.facade.registerTool(offering("mcp__one__inspect"));
+  const definition = f.definitions.get("mcp__one__inspect");
+  let release, entered;
+  const enteredClose = new Promise(resolve => { entered = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  const close = first.channel.close;
+  first.channel.close = async () => { entered(); await hold; await close(); };
+  first.receive("exit", Buffer.alloc(0));
+  const recovery = definition.execute();
+  await enteredClose;
+  assert.equal(f.launches.length, 1);
+  release();
+  await assert.rejects(recovery, /missing|retired/); // Fake manager does not reoffer tools.
+  assert.equal(f.launches.length, 2);
 });
 
 test("capacity is enforced without host fallback; connection loss never replays", async (t) => {

@@ -3,8 +3,8 @@ import { routedTransportLimits } from "./mcp-transport.mjs";
 
 /** Host HTTP authority, not a process or filesystem grant. Upstream owns MCP/SSE. */
 export class ApprovedHttpTransport {
-  constructor({ connect, validate, createHttpTransport, onRetire = () => {}, timeoutMs = 60_000, fetch = globalThis.fetch }) {
-    Object.assign(this, { connect, validate, createHttpTransport, onRetire, timeoutMs, fetch });
+  constructor({ connect, validate, createHttpTransport, onRetire = () => {}, onAuthorityLost = () => {}, timeoutMs = 60_000, fetch = globalThis.fetch }) {
+    Object.assign(this, { connect, validate, createHttpTransport, onRetire, onAuthorityLost, timeoutMs, fetch });
     this.messages = new Set(); this.errors = new Set(); this.closes = new Set();
     this.closed = false;
     this.abort = new AbortController();
@@ -25,7 +25,10 @@ export class ApprovedHttpTransport {
     if (this.closed || this.abort.signal.aborted) throw new Error("Routed HTTP authority is retired");
     const launch = await this.validate();
     if (canonicalLocalUrl(launch.url) !== this.url) throw new Error("Routed HTTP endpoint changed");
-    if (this.closed || !this.channel || this.channel.policyGeneration !== this.client.policyGeneration) throw new Error("Routed HTTP policy generation retired");
+    if (this.closed || !this.channel || this.channel.policyGeneration !== this.client.policyGeneration) {
+      if (!this.closed) this.onAuthorityLost();
+      throw new Error("Routed HTTP policy generation retired");
+    }
   }
   async start() {
     if (this.connecting || this.closed) throw new Error("Routed HTTP transport already started or retired");
@@ -43,7 +46,7 @@ export class ApprovedHttpTransport {
       this.url = canonicalLocalUrl((await this.validate()).url);
       this.channel = { policyGeneration: this.client.policyGeneration };
       await this.assertAuthority();
-      this.unsubscribe = this.client.onTerminal?.(() => this.fail(new Error("Routed HTTP controller lost")));
+      this.unsubscribe = this.client.onTerminal?.(() => { this.onAuthorityLost(); this.fail(new Error("Routed HTTP controller lost")); });
       this.inner = await this.createHttpTransport({ url: this.url, fetch: (input, init) => this.authorizedFetch(input, init),
         maxMessageBytes: routedTransportLimits.maxMessageBytes, reconnect: { maxRetries: 0 } });
       if (this.closed) { await this.inner.close(); throw new Error("Routed HTTP retired during transport creation"); }
@@ -85,10 +88,21 @@ export class ApprovedHttpTransport {
     const headers = new Headers(init.headers);
     if (headers.has("authorization")) throw new Error("Routed HTTP credentials prohibited");
     if (init.body && Buffer.byteLength(String(init.body)) > routedTransportLimits.maxMessageBytes) throw new Error("Routed HTTP request exceeds message limit");
-    const signal = AbortSignal.any([...(cleanup ? [] : [this.abort.signal]), ...(init.signal ? [init.signal] : []), AbortSignal.timeout(cleanup ? 1_000 : this.timeoutMs)]);
-    const response = await this.fetch(input, { ...init, headers, redirect: "error", signal });
-    if (!cleanup) await this.assertAuthority();
-    if (!response.body) return response;
+    // GET is a persistent event stream. Its setup is bounded, but once headers
+    // arrive only the transport/controller lifetime can abort the stream.
+    const setup = new AbortController();
+    const timer = setTimeout(() => setup.abort(), cleanup ? 1_000 : this.timeoutMs);
+    timer.unref?.();
+    const signal = AbortSignal.any([...(cleanup ? [] : [this.abort.signal]), ...(init.signal ? [init.signal] : []), setup.signal]);
+    let response;
+    try { response = await this.fetch(input, { ...init, headers, redirect: "error", signal }); }
+    catch (error) { clearTimeout(timer); throw error; }
+    if (init.method === "GET" && response.ok && response.headers.get("content-type")?.startsWith("text/event-stream")) clearTimeout(timer);
+    if (!cleanup) {
+      try { await this.assertAuthority(); }
+      catch (error) { clearTimeout(timer); setup.abort(); throw error; }
+    }
+    if (!response.body) { clearTimeout(timer); return response; }
     const reader = response.body.getReader();
     let bytes = 0, cancelled = false;
     const sse = response.headers.get("content-type")?.startsWith("text/event-stream");
@@ -99,14 +113,14 @@ export class ApprovedHttpTransport {
           const { done, value } = await reader.read();
           if (cancelled) return;
           if (!cleanup) await this.assertAuthority();
-          if (done) { controller.close(); return; }
+          if (done) { clearTimeout(timer); controller.close(); return; }
           bytes += value.byteLength;
           // SSE's per-event bound is enforced by upstream, JSON/error bodies here.
           if (!sse && bytes > routedTransportLimits.maxMessageBytes) throw new Error("Routed HTTP response exceeds message limit");
           controller.enqueue(value);
-        } catch (error) { if (cancelled) return; controller.error(error); void reader.cancel().catch(() => {}); if (!cleanup) this.fail(error); }
+        } catch (error) { clearTimeout(timer); if (cancelled) return; controller.error(error); void reader.cancel().catch(() => {}); if (!cleanup) this.fail(error); }
       },
-      cancel: () => { cancelled = true; return reader.cancel().catch(() => {}); },
+      cancel: () => { clearTimeout(timer); cancelled = true; return reader.cancel().catch(() => {}); },
     });
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
   }

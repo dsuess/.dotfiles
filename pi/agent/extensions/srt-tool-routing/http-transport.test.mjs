@@ -42,6 +42,14 @@ async function fixture(t, { sse = false, mode } = {}) {
   t.after(() => transport.close());
   return { transport, client, controller, requests, revoke: () => { valid = false; }, terminal: () => terminal() };
 }
+test("idle GET stream survives the request deadline without another handshake", async t => {
+  const f = await fixture(t); await f.client.connect(f.transport);
+  await wait(350);
+  assert.equal(f.transport.closed, false);
+  assert.equal((await f.client.callTool("echo", {})).content[0].text, "fixture-ok");
+  assert.equal(f.requests.filter(x => x === "initialize").length, 1);
+  assert.equal(f.requests.filter(x => x === "GET").length, 1);
+});
 for (const sse of [false, true]) test(`real local ${sse ? "SSE" : "JSON"} initialization, listing, execution and shutdown`, async (t) => {
   const f = await fixture(t, { sse }); await f.client.connect(f.transport);
   assert.equal((await f.client.listTools())[0].name, "echo");
@@ -73,6 +81,21 @@ for (const reason of ["revocation", "policy", "controller", "cancel", "shutdown"
   await rejected; await wait(60);
   assert.equal(f.transport.closed, true);
   assert.equal(f.requests.filter((x) => x === "tools/call").length, 1);
+});
+test("GET setup and stalled non-stream responses remain time bounded", async t => {
+  for (const mode of ["setup", "error-body"]) {
+    let url;
+    const server = http.createServer((req, res) => {
+      if (mode === "error-body") { res.writeHead(500, { "content-type": "text/plain" }); res.write("partial"); }
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    url = `http://127.0.0.1:${server.address().port}/mcp`;
+    const transport = new ApprovedHttpTransport({ connect: async () => ({ policyGeneration: "p" }), validate: () => ({ url }), createHttpTransport: () => {}, timeoutMs: 80 });
+    transport.url = url; transport.client = { policyGeneration: "p" }; transport.channel = { policyGeneration: "p" };
+    await assert.rejects(async () => { const response = await transport.authorizedFetch(url, { method: "GET" }); await response.text(); });
+    await transport.close();
+  }
 });
 test("close during readiness settles start without waiting for controller", async () => {
   const transport = new ApprovedHttpTransport({ connect: () => new Promise(() => {}), validate: () => ({ url: "http://127.0.0.1/mcp" }), createHttpTransport: () => { throw new Error("must not construct"); } });
