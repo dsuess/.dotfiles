@@ -6,13 +6,19 @@ import { lockWorktree } from './worktree-lock.mjs';
 import { inspectCandidate, loadBaseline, saveBaseline } from './candidate.mjs';
 import { runSubagent } from '../subagent/runtime.js';
 import { diagramErrors, review } from './viewer.ts';
+import { Text } from '@earendil-works/pi-tui';
+import { createSpecProgress, PROGRESS_KEY } from './progress.ts';
+import type { Role } from './graph.ts';
 
 export default function (pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return;
   let running: AbortController | undefined;
+  let cancelProgress: (() => void) | undefined;
+  pi.registerEntryRenderer<{ label: string; timestamp: string }>(PROGRESS_KEY, (entry, _options, theme) =>
+    new Text(entry.data ? `${theme.fg('dim', entry.data.timestamp.slice(11, 19) + 'Z')}  Spec: ${entry.data.label}` : '', 0, 0));
   const editorCommand = (ctx: ExtensionContext) => SettingsManager.create(ctx.cwd).getExternalEditorCommand();
   const tui = (ctx: ExtensionContext) => ctx.mode === 'tui';
-  pi.on('session_shutdown', () => running?.abort());
+  pi.on('session_shutdown', () => { running?.abort(); cancelProgress?.(); });
   async function drive(args: string, ctx: ExtensionContext) {
     if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive session');
     if (process.env.PI_SRT_ROUTING === '1' && (!process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd)) throw new Error('A ready routed workspace is required');
@@ -29,8 +35,17 @@ export default function (pi: ExtensionAPI) {
     if (runId && args.trim()) throw new Error('This session has a pending run. Use /drive-with-spec without arguments to recover it.');
     if (running) throw new Error('A workflow is already running');
     running = new AbortController();
+    const progress = createSpecProgress(ctx.ui, (label, timestamp) => pi.appendEntry(PROGRESS_KEY, { label, timestamp }));
+    let announced = false;
+    const phase = (label: string, heartbeat = true) => { announced = true; progress.phase(label, heartbeat); };
+    cancelProgress = () => {
+      if (announced) phase('Cancelled', false);
+      progress.close();
+    };
+    let previousRole: Role | undefined;
     let lock;
     try {
+      if (runId) phase('Recovering saved run');
       lock = await lockWorktree(path.join(os.homedir(), '.pi/private-spec-runs/locks'), ctx.cwd);
       const { RecoveryStore } = await import('./recovery.ts');
       const { runAgreedSpec } = await import('./graph.ts');
@@ -47,10 +62,16 @@ export default function (pi: ExtensionAPI) {
         if (!accepted?.trim()) return;
         spec = accepted;
       }
+      phase(saved ? 'Loading checkout baseline' : 'Preparing checkout baseline');
       const baselines = path.join(os.homedir(), '.pi/private-spec-runs/baselines');
       const { summary: baseline, paths: baselinePaths } = saved ? await loadBaseline(baselines, saved.baseline) : await saveBaseline(baselines, ctx.cwd);
       const result = await runAgreedSpec(spec, async (role, prompt, session, signal) => {
+        if (running?.signal.aborted) throw new Error('Spec workflow cancelled');
         ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);
+        phase(role === 'planner' ? (previousRole === 'worker' ? 'Planner — revising plan' : 'Planner — planning')
+          : role === 'worker' ? (previousRole === 'verifier' ? 'Worker — repairing findings' : 'Worker — implementing')
+            : 'Verifier — checking candidate');
+        previousRole = role;
         const allowed = role === 'planner' ? ['read','grep','find','ls'] : role === 'worker' ? ['read','grep','find','ls','write','edit','bash'] : ['read','grep','find','ls','bash'];
         const before = role === 'verifier' ? await inspectCandidate(ctx.cwd) : undefined;
         if (before) {
@@ -62,6 +83,7 @@ export default function (pi: ExtensionAPI) {
         const r = await runSubagent({ prompt, model: models[role], thinkingLevel: 'high', cwd: ctx.cwd,
           systemPrompt: `${ctx.getSystemPrompt()}\nYou are the private ${role} in an accepted spec workflow, not the user-facing assistant. ${role === 'planner' ? 'Return your private plan.' : 'After using tools, your entire final response MUST be exactly the requested JSON object, starting with { and ending with }. Do not preface or explain it.'}`, activeTools: allowed.filter(x => pi.getActiveTools().includes(x)), signal,
           onEvent(e) {
+            progress.event(e);
             if (role !== 'verifier' || e.toolName !== 'bash') return;
             if (e.type === 'tool_execution_start') commands.set(e.toolCallId, e.args.command);
             if (e.type === 'tool_execution_end' && commands.has(e.toolCallId)) evidence.push({ command: commands.get(e.toolCallId)!, output: JSON.stringify(e.result).slice(0, 1500), failed: !!e.isError });
@@ -72,6 +94,8 @@ export default function (pi: ExtensionAPI) {
         return { output: r.output, evidence, fingerprint: before?.fingerprint };
       }, async ({spec: currentSpec, questions, summary}) => {
         const candidate = (await inspectCandidate(ctx.cwd)).fingerprint;
+        phase('Waiting for your refinement', false);
+        previousRole = undefined;
         const asked = `${summary}\n\n${questions.map((q,i) => `${i+1}. ${q}`).join('\n')}`;
         if (tui(ctx)) await review(ctx, { title: 'Open questions — press enter, then answer them all as one amendment', text: asked, editorCommand: '' }, false);
         let delta = await ctx.ui.editor(tui(ctx) ? 'Enter all decisions as one amendment (Esc leaves the result provisional)' : `Refine the spec together\n${asked}\nEnter all decisions as one amendment (Esc leaves the result provisional)`, '');
@@ -84,13 +108,23 @@ export default function (pi: ExtensionAPI) {
       }, running.signal, { store, runId, binding, baseline, fingerprint, onStart: id => {
         if (id !== runId) pi.appendEntry(marker, { runId: id });
       } });
+      phase(`Finished — ${result.disposition}`, false);
+      progress.close();
       pi.sendMessage({ customType: 'spec-driven-development', content: `Spec run: ${result.disposition}\n${result.summary}\n${[...(result.questions ?? []), ...(result.observations ?? []).map(o => `${o.criterion}: ${o.observed}`), ...(result.evidence ?? []).map(e => `${e.command}: ${e.output}`)].join('\n')}`, display: true });
       pi.appendEntry(marker, {runId: null});
       if (tui(ctx)) await review(ctx, { title: `Spec run: ${result.disposition}`, editorCommand: '', text: [String(result.summary),
         ...(result.questions?.length ? ['## Open questions', ...result.questions.map((q: string) => `- ${q}`)] : []),
         ...(result.observations?.length ? ['## Observations', ...result.observations.map((o: any) => `- **${o.criterion}**: ${o.observed}`)] : []),
         ...(result.evidence?.length ? ['## Evidence', ...result.evidence.map((e: any) => `\`${e.command}\`${e.failed ? ' (failed)' : ''}\n\n\`\`\`\n${e.output}\n\`\`\``)] : [])].join('\n\n') }, false);
-    } finally { await lock?.close(); running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }
+    } catch (error) {
+      if (announced) phase(running.signal.aborted ? 'Cancelled' : 'Failed — see error', false);
+      throw error;
+    } finally {
+      progress.close();
+      cancelProgress = undefined;
+      try { await lock?.close(); }
+      finally { running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }
+    }
   }
   pi.registerCommand('drive-with-spec', { description: 'Review the spec or resume a pending run', handler: drive });
   // A completed assistant draft may open review, never authorize a writer. Only

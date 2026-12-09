@@ -39,7 +39,7 @@ test('a busy linked worktree skips approval; another linked worktree can reach a
   assert.equal(os.homedir(),root);
   const drive = async (cwd, confirm) => {
     process.env.PI_SRT_ROUTING_WORKSPACE_ROOT = cwd;
-    let handler; register({on(){},registerCommand(_name, definition){handler = definition.handler;}});
+    let handler; register({on(){},registerEntryRenderer(){},registerCommand(_name, definition){handler = definition.handler;}});
     await handler('spec',{cwd,hasUI:true,isIdle:()=>true,modelRegistry:{find:()=>true},sessionManager:{getSessionFile:()=>session,getBranch:()=>[],getSessionId:()=> 'fixture'},ui:{confirm,setStatus(){}}});
   };
   const fd = await lockWorktree(path.join(root,'.pi/private-spec-runs/locks'),first);
@@ -68,12 +68,28 @@ test('an unrouted parent registers the command and reaches approval; a child doe
   t.after(() => { for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; } });
   for (const key of keys) delete process.env[key];
   Object.assign(process.env, { HOME:root, PI_CODING_AGENT_DIR:root });
-  const registered = () => { const commands = []; register({on(){},registerCommand(name, definition){commands.push([name, definition.handler]);}}); return commands; };
+  const history = [], widgets = [];
+  const registered = () => {
+    const commands = [];
+    register({on(){},registerEntryRenderer(){},appendEntry(type, data){history.push({type, data});},registerCommand(name, definition){commands.push([name, definition.handler]);}});
+    return commands;
+  };
   const [[name, handler]] = registered();
   assert.equal(name, 'drive-with-spec');
   let prompts=0;
-  await handler('spec',{cwd:repo,hasUI:true,isIdle:()=>true,modelRegistry:{find:()=>true},sessionManager:{getSessionFile:()=>session,getBranch:()=>[],getSessionId:()=> 'fixture'},ui:{confirm:()=>{prompts++; return false;},setStatus(){}}});
+  const ctx = {cwd:repo,hasUI:true,isIdle:()=>true,modelRegistry:{find:()=>true},sessionManager:{getSessionFile:()=>session,getBranch:()=>[],getSessionId:()=> 'fixture'},
+    getSystemPrompt:()=>{throw new Error('fixture role failure');},
+    ui:{confirm:()=>{prompts++; return false;},setStatus(){},setWidget(_key, lines){widgets.push(lines);}}};
+  await handler('spec', ctx);
   assert.equal(prompts,1);
+  assert.deepEqual(history, []);
+  assert.deepEqual(widgets, []);
+  ctx.ui.confirm = () => true;
+  await assert.rejects(handler('spec', ctx), /fixture role failure/);
+  assert.deepEqual(history.filter(e => e.type === 'spec-driven-development:progress').map(e => e.data.label),
+    ['Preparing checkout baseline', 'Planner — planning', 'Failed — see error']);
+  assert.match(widgets[0][0], /Preparing checkout baseline/);
+  assert.equal(widgets.at(-1), undefined);
   process.env.PI_SUBAGENT_CHILD = '1';
   assert.deepEqual(registered(), []);
 });

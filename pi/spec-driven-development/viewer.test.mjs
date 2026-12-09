@@ -59,7 +59,7 @@ test('a draft with a broken diagram goes back to the model twice, then is report
   const keys = ['PI_SRT_ROUTING', 'PI_SUBAGENT_CHILD']; const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   process.env.PI_SRT_ROUTING = '1'; delete process.env.PI_SUBAGENT_CHILD;
   try {
-    register({ on(name, h) { handlers[name] = h; }, registerCommand() {}, sendUserMessage(m) { sent.push(m); }, sendMessage(m) { messages.push(m); } });
+    register({ registerEntryRenderer() {}, on(name, h) { handlers[name] = h; }, registerCommand() {}, sendUserMessage(m) { sent.push(m); }, sendMessage(m) { messages.push(m); } });
   } finally { for (const k of keys) { if (previous[k] === undefined) delete process.env[k]; else process.env[k] = previous[k]; } }
   const ctx = { mode: 'tui', hasUI: true, hasPendingMessages: () => false, ui: { custom: () => assert.fail('viewer opened'), confirm: () => assert.fail('confirm opened') } };
   const draft = async () => {
@@ -77,7 +77,7 @@ test('a draft with a broken diagram goes back to the model twice, then is report
 test('a workflow failure after an accepted draft is posted to chat', async () => {
   const handlers = {}, messages = [];
   const previous = process.env.PI_SUBAGENT_CHILD; delete process.env.PI_SUBAGENT_CHILD;
-  try { register({ on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
+  try { register({ registerEntryRenderer() {}, on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
   finally { if (previous !== undefined) process.env.PI_SUBAGENT_CHILD = previous; }
   const ctx = { mode: 'rpc', hasUI: true, isIdle: () => false, hasPendingMessages: () => false };
   handlers.agent_start();
@@ -90,7 +90,7 @@ test('a workflow failure after an accepted draft is posted to chat', async () =>
 test('a draft in a longer fence, as needed around a nested mermaid fence, starts the workflow', async () => {
   const handlers = {}, messages = [];
   const previous = process.env.PI_SUBAGENT_CHILD; delete process.env.PI_SUBAGENT_CHILD;
-  try { register({ on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
+  try { register({ registerEntryRenderer() {}, on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
   finally { if (previous !== undefined) process.env.PI_SUBAGENT_CHILD = previous; }
   const ctx = { mode: 'rpc', hasUI: true, isIdle: () => false, hasPendingMessages: () => false };
   for (const text of ['````pi-outcome-spec\n' + spec('flowchart TD\n  A --> B') + '\n````', '```pi-outcome-spec\nGoal\n````']) {
