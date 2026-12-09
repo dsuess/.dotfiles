@@ -345,6 +345,28 @@ test("configured host adapters remain callable without manual provenance checks"
   await harness.emit("session_shutdown", { reason: "quit" });
 });
 
+test("goal tools are optional parent adapters, never inherited child capabilities", async (t) => {
+  const names = ["create_goal", "get_goal", "propose_goal", "update_goal"];
+  for (const child of [false, true]) {
+    const harness = createHarness(t);
+    if (child) harness.env.PI_SRT_ROUTING_HOST_TOOLS = "";
+    else delete harness.env.PI_SRT_ROUTING_HOST_TOOLS;
+    for (const name of [...names, "update_plan"]) {
+      harness.pi.registerTool({ name, parameters: {}, execute: async () => ({ content: [], details: undefined }) });
+    }
+    await harness.emit("session_start", { reason: "startup" });
+    await harness.emit("input");
+    assert.deepEqual(harness.active().sort(), ["bash", "read", ...(child ? [] : names)].sort());
+    for (const name of [...names, "update_plan"]) {
+      const result = await harness.emit("tool_call", { toolName: name, toolCallId: name, input: {} });
+      assert.equal(Boolean(result?.block), child || name === "update_plan", name);
+    }
+    await harness.emit("session_shutdown", { reason: "quit" });
+  }
+  const { splitChildCapabilities } = await import("./child-capabilities.js");
+  assert.deepEqual(splitChildCapabilities(names).rejected, names);
+});
+
 test("retained off mode reload does not require optional host adapters", async (t) => {
   const sessionManager = {};
   const first = createHarness(t, { sessionManager });

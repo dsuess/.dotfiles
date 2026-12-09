@@ -36,7 +36,8 @@
     "npm:pi-context-usage",
     "npm:pi-rtk-optimizer",
     "npm:pi-tuicr",
-    "packages/ask-user-question"
+    "packages/ask-user-question",
+    "git:github.com/Wade11s/pi-goal@3ae9069c6b5f629585ec07b6081a5ac9e9a1a919"
   ],
   "hideThinkingBlock": true,
   "theme": "dark",

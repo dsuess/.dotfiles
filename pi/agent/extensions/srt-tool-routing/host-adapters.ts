@@ -38,6 +38,10 @@ export const HOST_ADAPTER_NAMES = Object.freeze([
   "ask_user_question",
   "mcp_list",
   "session_history",
+  "get_goal",
+  "create_goal",
+  "propose_goal",
+  "update_goal",
 ] as const);
 
 export interface ProvenanceCache {
@@ -100,6 +104,13 @@ export function createHostAdapterManifest(): ReadonlyMap<string, AdapterSpec> {
     name: "ask_user_question",
     hostEffects: Object.freeze(["structured user interaction", "optional persisted discussion child Pi process"]),
   });
+
+  specs.push(
+    { name: "get_goal", hostEffects: Object.freeze(["read current session goal metadata"]) },
+    { name: "create_goal", hostEffects: Object.freeze(["persist a text-only session goal from a corroborated request; enable continuation"]) },
+    { name: "propose_goal", hostEffects: Object.freeze(["show confirmation editor and persist confirmed goal; materialize explicitly requested local or remote attachments on the host"]) },
+    { name: "update_goal", hostEffects: Object.freeze(["persist completion, blocker, or pause state for the current session goal"]) },
+  );
 
   return new Map(specs.map((spec) => [spec.name, Object.freeze(spec)]));
 }
