@@ -7,6 +7,21 @@
 - Investigate development requests, then iterate with the user on the intended
   behavior before changing code. Direct questions and read-only research need no
   such agreement.
+- Decide from the user's request whether to use `spec-driven-development`.
+  Load the skill proactively for substantial code changes, such as changes
+  with broad impact or consequential behavior or compatibility choices. Do not
+  wait for `/drive-with-spec`. A large mechanical diff alone does not qualify;
+  skip the formal workflow for explanations, investigations, and routine fixes
+  with an established outcome. Get explicit spec acceptance before starting
+  the spec runner.
+- Recommend `/goal <objective>` once the task is clear and has a verifiable
+  finish condition. Include the concrete check or evidence that would prove
+  completion. If the outcome or proof is still unclear, clarify it first. An
+  ordinary task request is not permission to create a persistent goal; activate
+  one only through the user's explicit opt-in.
+- These decisions are independent: a clear task can use `/goal` without a
+  formal spec, and a goal never replaces spec acceptance for a substantial
+  change. Do not require a goal to run an accepted spec.
 - Grill the specification: observable success, concrete examples and counterexamples,
   edge cases, non-goals, compatibility, constraints, and executable testing strategy.
   Resolve repository facts yourself. Batch only unresolved user-owned decisions.
