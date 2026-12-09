@@ -3,7 +3,7 @@ import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { lockWorktree } from './worktree-lock.mjs';
-import { inspectCandidate } from './candidate.mjs';
+import { inspectCandidate, loadBaseline, saveBaseline } from './candidate.mjs';
 import { runSubagent } from '../subagent/runtime.js';
 import { diagramErrors, review } from './viewer.ts';
 
@@ -47,14 +47,15 @@ export default function (pi: ExtensionAPI) {
         if (!accepted?.trim()) return;
         spec = accepted;
       }
-      const baseline = saved?.baseline ?? await inspectCandidate(ctx.cwd);
+      const baselines = path.join(os.homedir(), '.pi/private-spec-runs/baselines');
+      const { summary: baseline, paths: baselinePaths } = saved ? await loadBaseline(baselines, saved.baseline) : await saveBaseline(baselines, ctx.cwd);
       const result = await runAgreedSpec(spec, async (role, prompt, session, signal) => {
         ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);
         const allowed = role === 'planner' ? ['read','grep','find','ls'] : role === 'worker' ? ['read','grep','find','ls','write','edit','bash'] : ['read','grep','find','ls','bash'];
         const before = role === 'verifier' ? await inspectCandidate(ctx.cwd) : undefined;
         if (before) {
           if (before.index !== baseline.index || before.head !== baseline.head) throw new Error('Staging or HEAD changed: cannot verify candidate');
-          const changed = [...new Set([...Object.keys(baseline.paths), ...Object.keys(before.paths)])].filter(p => baseline.paths[p] !== before.paths[p]);
+          const changed = [...new Set([...Object.keys(baselinePaths), ...Object.keys(before.paths)])].filter(p => baselinePaths[p] !== before.paths[p]);
           prompt += `\nPaths changed since agreement (not necessarily owned by this run): ${JSON.stringify(changed)}`;
         }
         const evidence: { command:string; output:string; failed:boolean }[] = []; const commands = new Map<string,string>();
@@ -105,7 +106,7 @@ export default function (pi: ExtensionAPI) {
     const parts = event.message.content.filter(c => c.type === 'text');
     if (parts.length !== 1 || parts[0].text.length > 16000) return;
     const text = parts[0].text.trim();
-    draft = /^```pi-outcome-spec\n([\s\S]+?)\n```$/.exec(text)?.[1]?.trim();
+    draft = /^(`{3,})pi-outcome-spec\n([\s\S]+?)\n\1$/.exec(text)?.[2]?.trim();
   });
   pi.on('agent_settled', async (event, ctx) => {
     const spec = draft; draft = undefined;
@@ -122,6 +123,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     rewrites = 0;
-    await drive(spec, ctx);
+    try { await drive(spec, ctx); }
+    catch (error) { pi.sendMessage({ customType: 'spec-driven-development', content: `Spec run failed: ${error instanceof Error ? error.message : String(error)}`, display: true }); }
   });
 }

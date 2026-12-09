@@ -24,7 +24,7 @@ models = [m for m in source['models'] if m['id'] in ids]
 assert {m['id'] for m in models} == ids
 provider = {k: source[k] for k in ('baseUrl', 'api')}
 provider.update(models=models, apiKey='!' + shlex.join(['env', f'HOME={Path.home()}', harness, 'token']))
-flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart', '--automatic', '--routine', '--refine', '--linked'}, flags
+flags = set(sys.argv[2:]); assert flags <= {'--inject-defect', '--restart', '--automatic', '--routine', '--refine', '--linked', '--unrouted', '--large'}, flags
 automatic = '--automatic' in flags
 routine = '--routine' in flags
 refine = '--refine' in flags
@@ -32,6 +32,7 @@ assert not routine or flags == {'--routine'}
 assert not refine or flags == {'--refine'}
 inject = '--inject-defect' in flags
 restart = '--restart' in flags
+routed = '--unrouted' not in flags
 spec = 'Running node greet.js Ada should print Hello, Ada! on one line. With no argument it must still print Hello! on one line. No new CLI options, dependencies or other changes.'
 if refine:
     spec += ' For the empty string and whitespace-only names, product policy is not decided: proceed provisionally and return both questions at the end, not while building.'
@@ -45,6 +46,8 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
     env = {'PATH': f'{pi.parent}:{os.environ["PATH"]}', 'HOME': str(home), 'TMPDIR': str(home),
            'PI_CODING_AGENT_DIR': str(profile), 'PI_SRT_ROUTING': '1', 'PI_OFFLINE': '1',
            'PI_SRT_ROUTING_HANDSHAKE_FILE': str(home / 'ready')}
+    if not routed:
+        for key in ('PI_SRT_ROUTING', 'PI_SRT_ROUTING_HANDSHAKE_FILE'): del env[key]
     shutil.copytree(root / 'pi/sandbox', sandbox, symlinks=True)
     (sandbox / 'config.json').write_text('{"version":1,"filesystem":{"readOnly":[],"readWrite":[]}}')
     shutil.copytree(root / 'agents/skills/spec-driven-development', cwd / '.agents/skills/spec-driven-development')
@@ -86,12 +89,16 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
         linked = home / 'linked-fixture'
         git('worktree', 'add', '--quiet', '--detach', str(linked), 'HEAD')
         cwd = linked
+    if '--large' in flags:
+        # A checkout whose per-path inventory alone exceeds the graph state limit.
+        (cwd / 'bulk').mkdir()
+        for i in range(30500): (cwd / f'bulk/untracked-user-file-with-a-long-name-{i}.txt').write_text('')
     (cwd / 'user-notes.txt').write_text('staged\n'); git('add', 'user-notes.txt')
     (cwd / 'user-notes.txt').write_text('unstaged\n'); (cwd / 'untracked.txt').write_text('mine\n')
     initial_status = git('status','--short')
     def launch():
         proc = subprocess.Popen(['/bin/sh', '-c', 'export PI_SRT_ROUTING_COLD_ROOT_PID=$$; exec "$@"', 'pi-test', pi,
-                                 '--mode', 'rpc', '--session-id', 'qualification-parent', '--no-builtin-tools', '--model', roles['planner']],
+                                 '--mode', 'rpc', '--session-id', 'qualification-parent', *(['--no-builtin-tools'] if routed else []), '--model', roles['planner']],
                                 cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
         events = queue.Queue()
         def read_output():
@@ -105,9 +112,9 @@ with tempfile.TemporaryDirectory(prefix='pi-sdd-live-') as tmp:
         proc.stdin.write(json.dumps(msg) + '\n'); proc.stdin.flush()
     try:
         deadline = time.monotonic() + 30
-        while not (home / 'ready').exists() and proc.poll() is None and time.monotonic() < deadline:
+        while routed and not (home / 'ready').exists() and proc.poll() is None and time.monotonic() < deadline:
             time.sleep(.1)
-        assert json.loads((home / 'ready').read_text())['ok'], 'SRT not ready'
+        assert not routed or json.loads((home / 'ready').read_text())['ok'], 'SRT not ready'
         send(type='get_commands', id='discovery')
         edits = 0; skill_loaded = False; recovered = False; confirmed = 0; phases = []; deadline = time.monotonic() + 300
         while time.monotonic() < deadline:

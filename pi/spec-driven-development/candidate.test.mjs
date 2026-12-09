@@ -25,3 +25,21 @@ test('submodules are fingerprinted recursively instead of rejected',async t=>{
   assert.notEqual(edited.paths['sub/a.txt'],before.paths['sub/a.txt']);
   git(path.join(cwd,'sub'),'add','a.txt');assert.notEqual((await inspectCandidate(cwd)).fingerprint,edited.fingerprint);
 });
+test('a large checkout keeps its per-path baseline out of the checkpointed graph state',async t=>{
+  const {createPiJiti,piPackageRoot}=await import('../test-helpers.mjs');
+  const jiti=await createPiJiti(import.meta.url,{'typebox/value':`${piPackageRoot}/node_modules/typebox/build/value/index.mjs`});
+  const load=file=>jiti.import(new URL(`../agent/extensions/pi-spec-driven-development/${file}.ts`,import.meta.url).pathname);
+  const [{RecoveryStore},{runGraph},{saveBaseline,loadBaseline}]=await Promise.all([load('recovery'),load('graph'),import('../agent/extensions/pi-spec-driven-development/candidate.mjs')]);
+  const root=mkdtempSync(path.join(os.tmpdir(),'pi-sdd-large-')); t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const cwd=path.join(root,'repo'),store=path.join(root,'runs'),baselines=path.join(root,'baselines');
+  execFileSync('git',['init','-q',cwd]);execFileSync('git',['-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','--allow-empty','-qm','baseline'],{cwd});
+  for(let i=0;i<30500;i++) writeFileSync(path.join(cwd,`untracked-user-file-with-a-long-name-${i}.txt`),'');
+  const {summary,paths}=await saveBaseline(baselines,cwd);
+  assert.ok(Object.keys(paths).length>30000);assert.ok(JSON.stringify(paths).length>2*1024*1024);
+  const fingerprint=async()=>summary.fingerprint;
+  const report=JSON.stringify({summary:'checked',questions:[],findings:[],correctness:'pass',minimality:'pass',observations:[{criterion:'c',command:'test',observed:'ok'}]});
+  const state=await runGraph('fixture',async role=>({output:role==='planner'?'plan':report,evidence:[{command:'test',output:'ok',failed:false}]}),undefined,
+    {store:new RecoveryStore(store,'session',fingerprint),binding:'session',baseline:summary,fingerprint,onStart(){}});
+  assert.equal(state.disposition,'verified');assert.deepEqual(state.input.baseline,summary);
+  assert.deepEqual(await loadBaseline(baselines,summary),{summary,paths});
+});

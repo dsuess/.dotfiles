@@ -10,7 +10,7 @@ Stay in the parent conversation. First inspect the current behavior. For ambiguo
 Present one short Markdown spec with these sections:
 
 - `## Goal`: the observable outcome, in one or two sentences.
-- `## Scenarios`: one to three numbered Given/When/Then scenarios that would convince the user it worked, each followed by `Proof:` with a check that can be run and passes or fails.
+- `## Scenarios`: one to three numbered Given/When/Then scenarios that would convince the user it worked, each followed by `Proof:` with one shell command that exits 0 only when the scenario holds, such as `test "$(node app.js)" = "expected"`. Run each proof against the current code before presenting it: it must be well-formed, and a proof of new behavior should fail now for the expected reason. Do not pipe into `diff` or use process substitution with it; in the sandbox it cannot create its temporary file.
 - `## Unchanged`: behavior that must stay the same.
 - `## Out of scope`
 - `## Assumptions`: reversible assumptions and any open questions. Include the minimum verified facts needed to act on prior decisions that are not discoverable from the checkout, such as an already-agreed upstream URL, exact revision, and relevant audit findings. The private roles get the accepted spec, not the parent conversation; do not refer to an audit, decision, or artifact they cannot access.

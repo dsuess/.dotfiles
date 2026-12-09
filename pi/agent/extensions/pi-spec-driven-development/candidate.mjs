@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, readlink } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readlink, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 
@@ -35,4 +35,16 @@ export async function inspectCandidate(cwd) {
     paths[name] = fingerprint; hash.update(JSON.stringify([name,fingerprint]));
   }
   return { fingerprint: hash.digest('hex'), paths, index: createHash('sha256').update(index).digest('hex'), head:head.toString().trim() };
+}
+
+// A large checkout's per-path inventory exceeds the graph's state limit. Keep it
+// beside the checkpoints, addressed by fingerprint; graph state holds only the summary.
+export async function saveBaseline(dir, cwd) {
+  const { paths, ...summary } = await inspectCandidate(cwd);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeFile(path.join(dir, `${summary.fingerprint}.json`), JSON.stringify(paths), { mode: 0o600 });
+  return { summary, paths };
+}
+export async function loadBaseline(dir, summary) {
+  return { summary, paths: Object.assign(Object.create(null), JSON.parse(await readFile(path.join(dir, `${summary.fingerprint}.json`), 'utf8'))) };
 }

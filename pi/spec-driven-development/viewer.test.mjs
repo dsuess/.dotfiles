@@ -73,3 +73,30 @@ test('a draft with a broken diagram goes back to the model twice, then is report
   await draft();
   assert.equal(sent.length, 2); assert.equal(messages.length, 1); assert.match(messages[0].content, /not shown/);
 });
+
+test('a workflow failure after an accepted draft is posted to chat', async () => {
+  const handlers = {}, messages = [];
+  const previous = process.env.PI_SUBAGENT_CHILD; delete process.env.PI_SUBAGENT_CHILD;
+  try { register({ on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
+  finally { if (previous !== undefined) process.env.PI_SUBAGENT_CHILD = previous; }
+  const ctx = { mode: 'rpc', hasUI: true, isIdle: () => false, hasPendingMessages: () => false };
+  handlers.agent_start();
+  handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '```pi-outcome-spec\nGoal\n```' }] } });
+  await handlers.agent_settled({ aborted: false }, ctx);
+  assert.equal(messages.length, 1); assert.equal(messages[0].display, true);
+  assert.match(messages[0].content, /^Spec run failed: Workflow requires an idle interactive session/);
+});
+
+test('a draft in a longer fence, as needed around a nested mermaid fence, starts the workflow', async () => {
+  const handlers = {}, messages = [];
+  const previous = process.env.PI_SUBAGENT_CHILD; delete process.env.PI_SUBAGENT_CHILD;
+  try { register({ on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
+  finally { if (previous !== undefined) process.env.PI_SUBAGENT_CHILD = previous; }
+  const ctx = { mode: 'rpc', hasUI: true, isIdle: () => false, hasPendingMessages: () => false };
+  for (const text of ['````pi-outcome-spec\n' + spec('flowchart TD\n  A --> B') + '\n````', '```pi-outcome-spec\nGoal\n````']) {
+    handlers.agent_start();
+    handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] } });
+    await handlers.agent_settled({ aborted: false }, ctx);
+  }
+  assert.equal(messages.length, 1); assert.match(messages[0].content, /^Spec run failed: Workflow requires an idle/);
+});
