@@ -11,7 +11,7 @@ import { encodeFrame, FrameDecoder, makeRequest, validateResponse } from "./prot
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const controller = path.join(HERE, "controller.mjs");
-const sourceFiles = [controller, path.join(HERE, "capability.mjs"), path.join(HERE, "protocol.mjs"), path.join(HERE, "stdio-sessions.mjs"), path.join(HERE, "operation-helper.mjs"), path.join(HERE, "host-configuration.mjs"), path.join(HERE, "filesystem-grants.mjs"), path.join(HERE, "filesystem-configuration.mjs"), path.join(HERE, "client-policy.mjs"), path.join(HERE, "srt-policy.mjs"), path.join(HERE, "docker-sidecar.mjs"), path.join(HERE, "docker-client-env.mjs"), path.join(HERE, "temp-command.mjs"), path.join(HERE, "srt-compatibility-canary.mjs"), path.join(HERE, "apply-srt-workspace-write-patch.mjs"), path.join(HERE, "package.json"), path.join(HERE, "package-lock.json")];
+const sourceFiles = [controller, path.join(HERE, "capability.mjs"), path.join(HERE, "protocol.mjs"), path.join(HERE, "stdio-sessions.mjs"), path.join(HERE, "managed-exec.mjs"), path.join(HERE, "operation-helper.mjs"), path.join(HERE, "host-configuration.mjs"), path.join(HERE, "filesystem-grants.mjs"), path.join(HERE, "filesystem-configuration.mjs"), path.join(HERE, "client-policy.mjs"), path.join(HERE, "srt-policy.mjs"), path.join(HERE, "docker-sidecar.mjs"), path.join(HERE, "docker-client-env.mjs"), path.join(HERE, "temp-command.mjs"), path.join(HERE, "srt-compatibility-canary.mjs"), path.join(HERE, "apply-srt-workspace-write-patch.mjs"), path.join(HERE, "package.json"), path.join(HERE, "package-lock.json")];
 // Darwin limits AF_UNIX paths to 104 bytes; do not put controller sockets in
 // the otherwise conventional, but too long, ~/Library/Caches hierarchy.
 const privateRoot = (key) => path.join("/tmp", `pi-srt-${process.getuid()}`, "c", key);
@@ -209,7 +209,7 @@ export class ControllerClient {
     return () => this.terminalListeners.delete(listener);
   }
   deadlineFor(method, params) {
-    if (method === "exec") return (params.timeoutMs ?? 3_600_000) + TRANSPORT_GRACE_MS;
+    if (method === "exec" || method === "exec.managed") return (params.timeoutMs ?? 3_600_000) + TRANSPORT_GRACE_MS;
     if (method.startsWith("fs.")) return FILESYSTEM_TIMEOUT_MS;
     return CONTROL_TIMEOUT_MS;
   }
@@ -252,7 +252,7 @@ export class ControllerClient {
       throw error;
     }
   }
-  async requestOnce(method, params, auth = this.descriptor.token, stream) {
+  async requestOnce(method, params, auth = this.descriptor.token, stream, onId) {
     await this.ready;
     if (this.terminalError) throw this.terminalError;
     const id = ++this.sequence;
@@ -270,6 +270,7 @@ export class ControllerClient {
         this.socket.write(frame, (error) => {
           if (error) this.terminate("socket write failure");
         });
+        onId?.(id);
       } catch {
         this.terminate("socket write failure");
       }
@@ -346,6 +347,31 @@ export class ControllerClient {
   async readFile(filePath, options = {}) { const result = (await this.request("fs.readFile", { path: filePath, offset: options.offset ?? 0, limit: options.limit ?? 524288, policyGeneration: this.policyGeneration })).result; return { data: Buffer.from(result.data, "base64"), truncated: result.truncated }; }
   async writeFile(filePath, data) { return (await this.request("fs.writeFile", { path: filePath, data: Buffer.from(data).toString("base64"), policyGeneration: this.policyGeneration })).result; }
   async exec(argv, options) { await this.ready; if (options.signal?.aborted) throw Object.assign(new Error("operation cancelled"), { code: "cancelled" }); const requestId = this.sequence + 1; const abort = () => { void this.request("cancel", { requestId }).catch(() => {}); }; options.signal?.addEventListener("abort", abort, { once: true }); try { const answer = await this.request("exec", { argv, cwd: options.cwd, env: options.env ?? {}, timeoutMs: options.timeoutMs ?? 3600000, maxOutputBytes: options.maxOutputBytes ?? 16777216, policyGeneration: this.policyGeneration }); for (const [stream, data] of answer.events) options.onEvent?.(stream, data); return answer.result; } finally { options.signal?.removeEventListener("abort", abort); } }
+  async execManaged(argv, options) {
+    await this.ready;
+    if (options.signal?.aborted) throw Object.assign(new Error('operation cancelled'), { code: 'cancelled' });
+    let requestId, cancellation;
+    const abort = () => {
+      if (requestId !== undefined && !cancellation) {
+        cancellation = this.requestOnce('cancel', { requestId });
+        cancellation.catch(() => {}); // Observed below after the execution settles.
+      }
+    };
+    options.signal?.addEventListener('abort', abort, { once: true });
+    const stream = (name, data) => options.onEvent?.(name, data);
+    try {
+      const answer = await this.requestOnce('exec.managed', { argv, cwd: options.cwd, env: options.env ?? {}, timeoutMs: options.timeoutMs ?? 3600000, maxOutputBytes: options.maxOutputBytes ?? 16777216, policyGeneration: this.policyGeneration }, this.descriptor.token, stream, id => {
+        requestId = id;
+        if (options.signal?.aborted) abort();
+      });
+      if (cancellation) await cancellation;
+      return answer.result;
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
+      try { if (cancellation) await cancellation; }
+      finally { if (requestId !== undefined) this.processStreams.delete(requestId); }
+    }
+  }
   async openProcess(argv, { cwd, env = {}, onEvent }) {
     const policyGeneration = this.policyGeneration;
     // No automatic replay: transport loss may mean the server already started

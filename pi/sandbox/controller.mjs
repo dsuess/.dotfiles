@@ -16,6 +16,7 @@ import { resolveHostReadManifest, resolveUserToolRuntime } from "./host-configur
 import { createFilesystemConfigurationService } from "./filesystem-configuration.mjs";
 import { ClientPolicies } from "./client-policy.mjs";
 import { StdioSessions } from "./stdio-sessions.mjs";
+import { ManagedExecutions } from "./managed-exec.mjs";
 import { atomicJson, manifestFor, validateDescriptor } from "./capability.mjs";
 import { FrameDecoder, encodeFrame, makeErrorResponse, makeResponse, makeStreamEvent, validateRequest } from "./protocol.mjs";
 
@@ -79,7 +80,7 @@ const active = new Map();
 const leases = new Map();
 let operationCount = 0;
 function boundedEnvironment(overrides = {}, gitSshCommand = null) {
-  const blocked = /^(PI_SRT_.*|SSH_AUTH_SOCK|GPG_AGENT_INFO|DOCKER_.*|SBX_.*|DYLD_.*|LD_PRELOAD|HOME|TMPDIR|XDG_CACHE_HOME|UV_CACHE_DIR|PI_LAUNCHER_CHAIN)$/;
+  const blocked = /^(PI_SRT_.*|SSH_AUTH_SOCK|GPG_AGENT_INFO|DOCKER_.*|SBX_.*|DYLD_.*|LD_PRELOAD|HOME|TMPDIR|XDG_CACHE_HOME|UV_CACHE_DIR|PI_LAUNCHER_CHAIN|PI_EXPLICIT_HOST_MODE)$/;
   const env = {};
   for (const [name, value] of Object.entries(process.env)) if (typeof value === "string" && !blocked.test(name)) env[name] = value;
   for (const [name, value] of Object.entries(overrides)) if (typeof value === "string" && !blocked.test(name)) env[name] = value;
@@ -119,6 +120,15 @@ async function spawnSandbox({ argv, cwd, env, requestId, socket, timeoutMs, maxO
     if (helperRequest) child.stdin.end(JSON.stringify(helperRequest));
   });
 }
+const managedExecutions = new ManagedExecutions({
+  wrap: (params, effectivePolicy) => SandboxManager.wrapWithSandboxArgv(quoteBash(params.argv), "/bin/bash", { filesystem: effectivePolicy.filesystem }),
+  environment: (wrapped, params, effectivePolicy) => boundedEnvironment({ ...wrapped.env, ...params.env }, effectivePolicy.gitSshCommand),
+  emit: (owner, requestId, name, data) => {
+    // A noisy child must never accumulate unbounded controller output.
+    if (owner.writableLength > 1024 * 1024) return;
+    owner.write(encodeFrame(makeStreamEvent(requestId, name, data)));
+  },
+});
 const stdioSessions = new StdioSessions({
   spawn: async (params, effectivePolicy) => {
     const wrapped = await SandboxManager.wrapWithSandboxArgv(quoteBash(params.argv), "/bin/bash", { filesystem: effectivePolicy.filesystem });
@@ -168,13 +178,14 @@ async function dispatch(request, socket) {
   validateLease(request);
   if (request.method === "status") { const owned = sidecar.metadata(); return { health: "healthy", workspaceKey: descriptor.workspaceKey, workspaceRoot: descriptor.workspaceRoot, ...clientPolicies.status(socket), runtimeGeneration: String(descriptor.generation).padStart(64, "0"), sidecarId: owned?.id ?? null, dockerHealthy: Boolean(owned), attachedRoots: activeLeaseCount(), pendingRestart: false, brokerHealthy: true }; }
   if (request.method === "lease.heartbeat") return { ok: true };
-  if (request.method === "lease.release") { await stdioSessions.retire(socket); leases.delete(request.auth); return { ok: true, final: activeLeaseCount() === 0 }; }
-  if (request.method === "cancel") return { cancelled: await terminate([...active.values()].find((operation) => operation.socket === socket && operation.requestId === p.requestId)) };
+  if (request.method === "lease.release") { await Promise.all([stdioSessions.retire(socket), managedExecutions.retire(socket)]); leases.delete(request.auth); return { ok: true, final: activeLeaseCount() === 0 }; }
+  if (request.method === "cancel") return { cancelled: await managedExecutions.cancel(socket, p.requestId) || await terminate([...active.values()].find((operation) => operation.socket === socket && operation.requestId === p.requestId)) };
   if (request.method === "policy.prepare") return clientPolicies.prepare(socket, p);
   if (request.method === "policy.activate") {
-    await stdioSessions.retire(socket);
+    await Promise.all([stdioSessions.retire(socket), managedExecutions.retire(socket)]);
     const result = clientPolicies.activate(socket, p.preparation, p.revision);
     stdioSessions.allow(socket);
+    managedExecutions.allow(socket);
     return result;
   }
   // Capture before any await. Subsequent refreshes cannot change this operation.
@@ -184,6 +195,7 @@ async function dispatch(request, socket) {
   if (request.method === "process.close") return stdioSessions.close(socket, p);
   if (request.method === "docker.reset") { await sidecar.reset(); return { reset: true }; }
   if (request.method === "exec") return spawnSandbox({ ...p, requestId: request.id, socket, effectivePolicy });
+  if (request.method === "exec.managed") return managedExecutions.execute(socket, request.id, p, effectivePolicy);
   const map = { "fs.access": "access", "fs.mkdir": "mkdir", "fs.listDir": "listDir", "fs.stat": "stat", "fs.rename": "rename", "fs.readFile": "readFile", "fs.writeFile": "writeFile", "fs.deleteFile": "deleteFile" };
   const operation = map[request.method]; if (!operation) throw Object.assign(new Error("unsupported controller operation"), { code: "unknown_method" });
   return spawnSandbox({ argv: [], cwd: descriptor.workspaceRoot, env: {}, requestId: request.id, socket, timeoutMs: 60_000, maxOutputBytes: 12 * 1024 * 1024, helperRequest: { operation, params: p }, effectivePolicy });
@@ -213,6 +225,7 @@ const server = net.createServer((socket) => {
   socket.on("close", () => {
     connections.delete(socket);
     void stdioSessions.retire(socket).catch(recordFatal);
+    void managedExecutions.retire(socket).catch(recordFatal);
     for (const operation of active.values()) if (operation.socket === socket) void terminate(operation);
   });
 });
@@ -223,7 +236,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   server.close();
-  await Promise.all([stdioSessions.shutdown().catch(recordFatal), ...[...active.values()].map(terminate)]);
+  await Promise.all([stdioSessions.shutdown().catch(recordFatal), managedExecutions.shutdown().catch(recordFatal), ...[...active.values()].map(terminate)]);
   for (const socket of connections) socket.destroy();
   await sidecar.close();
   let ownsPublishedState = false;

@@ -64,7 +64,7 @@ if [[ "$yolo" == true ]]; then
   if [[ "${pi_args[0]-}" != "mcp" && "$select_native_mcp" == true ]]; then
     pi_args=(--extension builtin:mcp ${pi_args[@]+"${pi_args[@]}"})
   fi
-  exec /usr/bin/env PATH="${real_pi%/*}:$PATH" "$real_pi" ${pi_args[@]+"${pi_args[@]}"}
+  exec /usr/bin/env PI_EXPLICIT_HOST_MODE=1 PATH="${real_pi%/*}:$PATH" "$real_pi" ${pi_args[@]+"${pi_args[@]}"}
 fi
 
 # Upstream dispatches MCP CLI commands before session parsing and does not

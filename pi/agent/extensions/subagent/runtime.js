@@ -213,6 +213,7 @@ function createChildEnvironment(baseEnv, builtinTools, hostTools) {
 		"PI_MODEL",
 		"PI_REASONING_LEVEL",
 		"PI_LAUNCHER_CHAIN",
+		"PI_EXPLICIT_HOST_MODE",
 		"PI_SRT_ROUTING_STARTUP_DESCRIPTOR",
 		"PI_SRT_ROUTING_BUILTIN_TOOLS",
 		"PI_SRT_ROUTING_HOST_TOOLS",

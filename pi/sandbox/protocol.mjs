@@ -23,6 +23,7 @@ export const PROTOCOL_METHODS = Object.freeze([
   "fs.writeFile",
   "fs.deleteFile",
   "exec",
+  "exec.managed",
   "process.open",
   "process.input",
   "process.close",
@@ -276,6 +277,7 @@ function validateMethod(method, params) {
       boolean(params.recursive, "params.recursive");
       break;
     case "exec":
+    case "exec.managed":
       validateExec(params);
       break;
     case "process.open":
