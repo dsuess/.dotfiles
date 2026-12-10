@@ -158,7 +158,8 @@ export async function resolveGitHubToken(options = {}) {
   const ghPath = options.ghPath ?? findCanonicalExecutable("gh", options.toolRoots);
   const run = options.execFile ?? execFile;
   const { stdout } = await run(ghPath, ["auth", "token", "--hostname", "github.com"], {
-    env: sanitizedFixedEnvironment(options.environment),
+    env: { ...sanitizedFixedEnvironment(options.environment), GH_PROMPT_DISABLED: "1" },
+    signal: options.signal,
     timeout: options.timeoutMs ?? 5_000,
     maxBuffer: 8 * 1024,
     encoding: "utf8",
