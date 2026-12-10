@@ -4,7 +4,7 @@ import path from "node:path";
 const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const env = { ...process.env };
 delete env.NODE_TEST_CONTEXT;
-const child = spawn(process.execPath, ["--test", "--test-concurrency=1", "ui-performance/footer.test.mjs", "ui-performance/herdr.test.mjs", "ui-performance/capture.test.mjs", "ui-performance/runtime.test.mjs", "agent/extensions/srt-tool-routing/preparation.test.mjs", "agent/extensions/srt-tool-routing/async-authority.test.mjs", "ui-performance/sensitivity.test.mjs"], { cwd: root, stdio: "inherit", env, detached: true });
+const child = spawn(process.execPath, ["--test", "--test-concurrency=1", "ui-performance/footer.test.mjs", "ui-performance/herdr.test.mjs", "ui-performance/capture.test.mjs", "ui-performance/runtime.test.mjs", "ui-performance/shell-jobs.test.mjs", "agent/extensions/srt-tool-routing/preparation.test.mjs", "agent/extensions/srt-tool-routing/async-authority.test.mjs", "ui-performance/sensitivity.test.mjs"], { cwd: root, stdio: "inherit", env, detached: true });
 const timer = setTimeout(() => {
  console.error("UI performance suite stalled: process deadline exceeded (30s)");
  process.kill(-child.pid, "SIGKILL");

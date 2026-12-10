@@ -23,14 +23,14 @@ function run(label, command, args, cwd = root) {
 
 const deterministic = [
   ["spec graph dependencies", "npm", ["ci", "--ignore-scripts"], path.join(root, "agent/extensions/pi-spec-driven-development")],
-  ["spec workflow", "node", ["--test", "spec-driven-development/graph.test.mjs", "spec-driven-development/recovery.test.mjs", "spec-driven-development/candidate.test.mjs", "spec-driven-development/worktree-lock.test.mjs", "spec-driven-development/herdr.test.mjs", "spec-driven-development/viewer.test.mjs"]],
+  ["spec workflow", "node", ["--test", "spec-driven-development/graph.test.mjs", "spec-driven-development/recovery.test.mjs", "spec-driven-development/candidate.test.mjs", "spec-driven-development/worktree-lock.test.mjs", "spec-driven-development/herdr.test.mjs", "spec-driven-development/viewer.test.mjs", "spec-driven-development/shared-activity.test.mjs", "agent/extensions/tasks/admission.test.mjs"]],
   ["Herdr Shift+Enter", "node", ["--test", "agent/extensions/herdr-shift-enter/input.test.mjs"]],
   ["session archives", "node", ["--test", "agent/extensions/session-archive/archive.test.mjs", "agent/extensions/session-archive/adversarial.test.mjs", "agent/extensions/session-archive/compact.test.mjs", "agent/extensions/session-archive/runtime.test.mjs"]],
   ["MCP configuration inventory", "node", ["--test", "agent/extensions/mcp-inventory/inventory.test.mjs"]],
   ["fzf-file-picker", "npm", ["--prefix", "agent/extensions/fzf-file-picker", "run", "check"]],
   ["git-tree-checkpoints", "npm", ["--prefix", "agent/extensions/git-tree-checkpoints", "run", "check"]],
   ["RTK stale prompt guard", "node", ["--test", "agent/extensions/pi-rtk-optimizer/stale-status.test.mjs"]],
-  ["subagent", "node", ["--test", "agent/extensions/subagent/test/extension.test.mjs", "agent/extensions/subagent/test/runtime.test.mjs", "agent/extensions/subagent/test/native-tools.test.mjs", "agent/extensions/subagent/test/tui-smoke.mjs", "agent/extensions/subagent/test/smoke-load.mjs"]],
+  ["subagent", "node", ["--test", "agent/extensions/tasks/activity.test.mjs", "agent/extensions/subagent/test/extension.test.mjs", "agent/extensions/subagent/test/runtime.test.mjs", "agent/extensions/subagent/test/native-tools.test.mjs", "agent/extensions/subagent/test/tui-smoke.mjs", "agent/extensions/subagent/test/smoke-load.mjs"]],
   ["statusbar context", "node", ["--import", jitiRegister, "--test", "agent/extensions/statusbar-context.test.ts"]],
   ["usage", "node", ["--import", jitiRegister, "--test", "agent/extensions/usage/test/usage.test.ts"]],
   ["Herdr feedback composition", "node", [jitiCli, "agent/extensions/herdr-feedback-state/test.mjs"]],

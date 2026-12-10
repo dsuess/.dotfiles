@@ -30,6 +30,8 @@ export const SRT_ROUTING_EXTENSION_PATH = path.join(EXTENSION_DIR, "index.ts");
 
 export const HOST_ADAPTER_NAMES = Object.freeze([
   "subagent",
+  "shell_bg_start",
+  "shell_bg_query",
   "ketch_search",
   "ketch_scrape",
   "ketch_code",
@@ -90,6 +92,8 @@ export function createHostAdapterManifest(): ReadonlyMap<string, AdapterSpec> {
     ]),
   });
 
+  specs.push({ name: "shell_bg_start", hostEffects: Object.freeze(["start an admitted conversation-local managed Bash job"]) });
+  specs.push({ name: "shell_bg_query", hostEffects: Object.freeze(["read bounded conversation-local shell job state"]) });
   specs.push({
     name: "subagent",
     hostEffects: Object.freeze(["spawn one local child Pi process", "bounded temporary prompt/output files"]),
