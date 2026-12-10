@@ -13,22 +13,6 @@ export interface SubagentActivity {
 	action?: string;
 }
 
-interface RunPresentation {
-	ordinal: number;
-	model: string;
-	prompt: string;
-	role?: SubagentRole;
-	taskSummary?: string;
-}
-
-interface WidgetUi {
-	setWidget(
-		key: string,
-		value: undefined | ((tui: unknown, theme: Theme) => { render(width: number): string[]; invalidate(): void }),
-		options?: { placement: "belowEditor" },
-	): void;
-}
-
 const ROLE_RULES: ReadonlyArray<{ role: SubagentRole; terms: readonly string[] }> = [
 	{
 		role: { name: "reviewer", emoji: "🧪" },
@@ -99,67 +83,6 @@ class RenderComponent {
 	invalidate(): void {
 		// Content and theme styling are rebuilt on every render.
 	}
-}
-
-function activeRow(run: Required<Pick<RunPresentation, "ordinal" | "model" | "prompt">> & {
-	role: SubagentRole;
-	taskSummary: string;
-}, theme: Theme, width: number): string {
-	const role = theme.fg("accent", `${run.role.emoji} ${run.role.name}`);
-	const ordinal = theme.fg("muted", `subagent #${run.ordinal}`);
-	const task = theme.fg("text", run.taskSummary || "(no task)");
-	const model = theme.fg("dim", run.model);
-	const identity = `${role} ${theme.fg("dim", "·")} ${ordinal} ${theme.fg("dim", "·")} ${model}`;
-	const row = `${identity} ${theme.fg("dim", "·")} ${task}`;
-	return truncateToWidth(row, Math.max(0, width));
-}
-
-export function createRunUiManager(ui: WidgetUi, widgetKey = "subagent-active") {
-	const runs = new Map<string, Required<Pick<RunPresentation, "ordinal" | "model" | "prompt">> & {
-		role: SubagentRole;
-		taskSummary: string;
-	}>();
-
-	const renderWidget = () => {
-		if (runs.size === 0) {
-			ui.setWidget(widgetKey, undefined);
-			return;
-		}
-		const snapshot = Array.from(runs.values());
-		ui.setWidget(
-			widgetKey,
-			(_tui, theme) => new RenderComponent((width) => [
-				...snapshot.map((run) => activeRow(run, theme, width)),
-				"",
-			]),
-			{ placement: "belowEditor" },
-		);
-	};
-
-	return {
-		start(toolCallId: string, presentation: RunPresentation): void {
-			const prompt = presentation.prompt ?? "";
-			runs.set(toolCallId, {
-				ordinal: presentation.ordinal,
-				model: presentation.model,
-				prompt,
-				role: presentation.role ? { ...presentation.role } : inferRole(prompt),
-				taskSummary: presentation.taskSummary ?? normalizeTaskSummary(prompt),
-			});
-			renderWidget();
-		},
-		update(_toolCallId: string, _activity: SubagentActivity): void {
-			// Active rows intentionally remain fixed for the life of each run.
-		},
-		remove(toolCallId: string): void {
-			if (!runs.delete(toolCallId)) return;
-			renderWidget();
-		},
-		clear(): void {
-			runs.clear();
-			ui.setWidget(widgetKey, undefined);
-		},
-	};
 }
 
 function formatTokens(value: number): string {

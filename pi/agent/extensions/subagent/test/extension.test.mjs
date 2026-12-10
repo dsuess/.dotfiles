@@ -105,6 +105,7 @@ test("inherits model, thinking, effective prompt and active tools without workfl
 		cwd: "/workspace/project",
 		signal: request.signal,
 		onActivity: request.onActivity,
+		onEvent: request.onEvent,
 	});
 	assert.ok(request.signal instanceof AbortSignal);
 	assert.equal(request.signal.aborted, false);
@@ -118,7 +119,8 @@ test("inherits model, thinking, effective prompt and active tools without workfl
 	assert.equal(activeWidgetCall[2].placement, "belowEditor");
 	const activeRows = activeWidgetCall[1]({ requestRender() {} }, harness.ctx.ui.theme).render(120).join("\n");
 	assert.match(activeRows, /🔎.*scout/);
-	assert.match(activeRows, /Inspect README/);
+	assert.match(activeRows, /running/);
+	assert.doesNotMatch(activeRows, /Inspect README/, "task prompts do not enter the active widget");
 	assert.doesNotMatch(activeRows, /📖|reading|README\.md/, "activity does not replace the fixed role/task row");
 	assert.equal(harness.widgetCalls.at(-1)[1], undefined, "widget clears when the run leaves the map");
 });
@@ -238,6 +240,24 @@ test("JSON mode executes without installing a component-factory widget", async (
 	const result = await harness.tools[0].execute("json-call", { prompt: "Inspect" }, undefined, undefined, harness.ctx);
 	assert.equal(result.content[0].text, "ok");
 	assert.equal(harness.widgetCalls.length, 0);
+});
+
+test("silent child Bash is a separate private-safe row and is removed on settlement", async () => {
+	let release;
+	const harness = createHarness({ runChild: (options) => new Promise((resolve) => { release = { resolve, options }; }) });
+	const pending = harness.tools[0].execute("parent", { prompt: "Inspect private prompt" }, undefined, undefined, harness.ctx);
+	release.options.onEvent({ type: "tool_execution_start", toolName: "bash", toolCallId: "child", args: { command: "secret command" } });
+	let rows = harness.widgetCalls.at(-1)[1]({ requestRender() {} }, harness.ctx.ui.theme).render(120).join("\n");
+	assert.match(rows, /Shell/);
+	assert.doesNotMatch(rows, /secret command|private prompt/);
+	release.options.onEvent({ type: "tool_execution_end", toolName: "bash", toolCallId: "child" });
+	rows = harness.widgetCalls.at(-1)[1]({ requestRender() {} }, harness.ctx.ui.theme).render(120).join("\n");
+	assert.doesNotMatch(rows, /Shell/);
+	release.resolve({ output: "ok", details: { model: "openai-codex/gpt-5.6-sol" } });
+	await pending;
+	assert.equal(harness.widgetCalls.at(-1)[1], undefined);
+	release.options.onEvent({ type: "tool_execution_start", toolName: "bash", toolCallId: "late" });
+	assert.equal(harness.widgetCalls.at(-1)[1], undefined);
 });
 
 test("session shutdown clears active rows and aborts owned child processes", async () => {

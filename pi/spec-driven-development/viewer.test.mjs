@@ -35,7 +35,15 @@ test('ctrl+g edits in the external editor and only the edited text can be accept
   await writeFile(editor, '#!/bin/sh\nprintf "## Goal\\nEdited by vim.\\n" > "$1"\n'); await chmod(editor, 0o755);
   const { tui, v, result } = view(spec(), { editor });
   v.render(100); v.handleInput('\x07');
-  await new Promise(resolve => { const check = () => tui.renders ? resolve() : setTimeout(check, 10); check(); });
+  await new Promise((resolve, reject) => {
+    const deadline = Date.now() + 5000;
+    const check = () => {
+      if (v.render(100).map(strip).some(l => l.includes('Edited by vim.'))) return resolve();
+      if (Date.now() >= deadline) return reject(new Error('external editor result was not applied'));
+      setTimeout(check, 10);
+    };
+    check();
+  });
   assert.equal(tui.stopped, 1);
   assert.ok(v.render(100).map(strip).some(l => l.includes('Edited by vim.')));
   v.handleInput('\r'); assert.deepEqual(result(), { action: 'accept', text: '## Goal\nEdited by vim.' });
@@ -64,7 +72,7 @@ test('a draft with a broken diagram goes back to the model twice, then is report
   const ctx = { mode: 'tui', hasUI: true, hasPendingMessages: () => false, ui: { custom: () => assert.fail('viewer opened'), confirm: () => assert.fail('confirm opened') } };
   const draft = async () => {
     handlers.agent_start();
-    handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '```pi-outcome-spec\n' + spec('flowchart LR\n  A[Draft] --> B[Next') + '\n```' }] } });
+    handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '````pi-outcome-spec\n' + spec('flowchart LR\n  A[Draft] --> B[Next') + '\n````' }] } });
     await handlers.agent_settled({ aborted: false }, ctx);
   };
   handlers.input({ source: 'interactive' });
@@ -87,7 +95,32 @@ test('a workflow failure after an accepted draft is posted to chat', async () =>
   assert.match(messages[0].content, /^Spec run failed: Workflow requires an idle interactive session/);
 });
 
-test('a draft in a longer fence, as needed around a nested mermaid fence, starts the workflow', async () => {
+test('a final draft can follow a note and span text parts; malformed and quoted drafts do not open review', async () => {
+  const handlers = {}, messages = [];
+  const previous = process.env.PI_SUBAGENT_CHILD; delete process.env.PI_SUBAGENT_CHILD;
+  try { register({ registerEntryRenderer() {}, on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
+  finally { if (previous !== undefined) process.env.PI_SUBAGENT_CHILD = previous; }
+  const ctx = { mode: 'rpc', hasUI: true, isIdle: () => false, hasPendingMessages: () => false };
+  async function finish(parts, aborted = false) {
+    handlers.agent_start();
+    handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: parts.map(text => ({ type: 'text', text })) } });
+    await handlers.agent_settled({ aborted }, ctx);
+    return messages.splice(0).map(m => m.content);
+  }
+  const draft = '````pi-outcome-spec\r\n' + spec() + '\r\n````';
+  for (const parts of [[`Here is the draft.\n\n${draft}`], ['Here is the draft.', draft]]) {
+    assert.match((await finish(parts))[0], /^Spec run failed: Workflow requires an idle/);
+  }
+  for (const text of ['```pi-outcome-spec\nGoal', '```pi-outcome-spec\nGoal\n````', `${draft}\n${draft}`, `${draft}\nMore prose.`]) {
+    assert.match((await finish([text]))[0], /Spec draft not shown.*\/drive-with-spec/s);
+  }
+  assert.deepEqual(await finish(['`````markdown\n' + draft + '\n`````']), []);
+  assert.deepEqual(await finish([draft], true), []);
+  ctx.hasPendingMessages = () => true;
+  assert.match((await finish([draft]))[0], /Spec draft not shown:.*queued message.*\/drive-with-spec/);
+});
+
+test('a draft in a longer fence, as needed around a nested mermaid fence, reaches workflow preflight', async () => {
   const handlers = {}, messages = [];
   const previous = process.env.PI_SUBAGENT_CHILD; delete process.env.PI_SUBAGENT_CHILD;
   try { register({ registerEntryRenderer() {}, on(name, h) { handlers[name] = h; }, registerCommand() {}, sendMessage(m) { messages.push(m); } }); }
@@ -98,5 +131,7 @@ test('a draft in a longer fence, as needed around a nested mermaid fence, starts
     handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] } });
     await handlers.agent_settled({ aborted: false }, ctx);
   }
-  assert.equal(messages.length, 1); assert.match(messages[0].content, /^Spec run failed: Workflow requires an idle/);
+  assert.equal(messages.length, 2);
+  assert.match(messages[0].content, /^Spec run failed: Workflow requires an idle/);
+  assert.match(messages[1].content, /Spec draft not shown/);
 });

@@ -69,18 +69,21 @@ test('an unrouted parent registers the command and reaches approval; a child doe
   for (const key of keys) delete process.env[key];
   Object.assign(process.env, { HOME:root, PI_CODING_AGENT_DIR:root });
   const history = [], widgets = [];
+  const hooks = {};
   const registered = () => {
     const commands = [];
-    register({on(){},events:{emit(){}},registerEntryRenderer(){},appendEntry(type, data){history.push({type, data});},registerCommand(name, definition){commands.push([name, definition.handler]);}});
+    register({on(name, hook){hooks[name] = hook;},events:{emit(){}},registerEntryRenderer(){},appendEntry(type, data){history.push({type, data});},registerCommand(name, definition){commands.push([name, definition.handler]);}});
     return commands;
   };
   const [[name, handler]] = registered();
   assert.equal(name, 'drive-with-spec');
   let prompts=0;
-  const ctx = {cwd:repo,hasUI:true,isIdle:()=>true,modelRegistry:{find:()=>true},sessionManager:{getSessionFile:()=>session,getBranch:()=>[],getSessionId:()=> 'fixture'},
+  const ctx = {cwd:repo,hasUI:true,isIdle:()=>true,hasPendingMessages:()=>false,modelRegistry:{find:()=>true},sessionManager:{getSessionFile:()=>session,getBranch:()=>[],getSessionId:()=> 'fixture'},
     getSystemPrompt:()=>{throw new Error('fixture role failure');},
-    ui:{confirm:()=>{prompts++; return false;},setStatus(){},setWidget(_key, lines){widgets.push(lines);}}};
-  await handler('spec', ctx);
+    ui:{confirm:(_title, spec)=>{assert.equal(spec, '## Goal\nShow active tasks.'); prompts++; return false;},setStatus(){},setWidget(_key, lines){widgets.push(lines);}}};
+  hooks.agent_start();
+  hooks.message_end({message:{role:'assistant',stopReason:'stop',content:[{type:'text',text:'Here is the updated draft.'},{type:'text',text:'```pi-outcome-spec\n## Goal\nShow active tasks.\n```'}]}});
+  await hooks.agent_settled({aborted:false}, ctx);
   assert.equal(prompts,1);
   assert.deepEqual(history, []);
   assert.deepEqual(widgets, []);

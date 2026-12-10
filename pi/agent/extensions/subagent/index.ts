@@ -6,8 +6,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { runSubagent } from "./runtime.js";
+import { activityFor } from "../tasks/activity.ts";
 import {
-	createRunUiManager,
 	inferRole,
 	normalizeTaskSummary,
 	renderSubagentCall,
@@ -47,6 +47,7 @@ interface ChildOptions {
 	cwd: string;
 	signal: AbortSignal;
 	onActivity: (activity: SubagentActivity) => void;
+	onEvent?: (event: any) => void;
 }
 
 interface ExtensionDependencies {
@@ -82,14 +83,8 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 
 	return function subagentExtension(pi: ExtensionAPI): void {
 		const controllers = new Map<string, AbortController>();
-		let runUi: ReturnType<typeof createRunUiManager> | undefined;
+		const activeRows = new Map<string, () => void>();
 		let nextOrdinal = 1;
-
-		const getRunUi = (ctx: ExtensionContext) => {
-			if (ctx.mode !== "tui") return undefined;
-			runUi ??= createRunUiManager(ctx.ui);
-			return runUi;
-		};
 
 		pi.registerTool({
 			name: "subagent",
@@ -132,8 +127,15 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 				else signal?.addEventListener("abort", abortFromParent, { once: true });
 				controllers.set(toolCallId, controller);
 
-				const ui = getRunUi(ctx);
-				ui?.start(toolCallId, { ordinal, model, prompt: params.prompt, role, taskSummary });
+				const ui = ctx.mode === "tui" ? activityFor(ctx.sessionManager ?? ctx.ui, ctx.ui) : undefined;
+				const rowId = `subagent:${toolCallId}`;
+				const shellIds = new Set<string>();
+				ui?.start(rowId, `${role.emoji} ${role.name} · subagent #${ordinal}`, "running", model);
+				activeRows.set(toolCallId, () => {
+					ui?.remove(rowId);
+					for (const id of shellIds) ui?.remove(id);
+					shellIds.clear();
+				});
 				const activity: SubagentActivity[] = [];
 				const emitRunningUpdate = () => onUpdate?.({
 					content: [{ type: "text", text: activity.length > 0
@@ -152,12 +154,22 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 						activeTools,
 						cwd: ctx.cwd,
 						signal: controller.signal,
+						onEvent(event: any) {
+							if (!activeRows.has(toolCallId) || event.toolName !== "bash" || !event.toolCallId) return;
+							const id = `${rowId}:shell:${event.toolCallId}`;
+							if (event.type === "tool_execution_start") {
+								shellIds.add(id);
+								ui?.start(id, "💻 Shell", "running");
+							} else if (event.type === "tool_execution_end") {
+								shellIds.delete(id);
+								ui?.remove(id);
+							}
+						},
 						onActivity(item) {
 							activity.push(item);
 							if (activity.length > MAX_PARTIAL_ACTIVITY) {
 								activity.splice(0, activity.length - MAX_PARTIAL_ACTIVITY);
 							}
-							ui?.update(toolCallId, item);
 							emitRunningUpdate();
 						},
 					});
@@ -175,7 +187,8 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 				} finally {
 					signal?.removeEventListener("abort", abortFromParent);
 					controllers.delete(toolCallId);
-					ui?.remove(toolCallId);
+					activeRows.get(toolCallId)?.();
+					activeRows.delete(toolCallId);
 				}
 			},
 
@@ -191,7 +204,8 @@ export function createSubagentExtension(dependencies: ExtensionDependencies = {}
 		pi.on("session_shutdown", () => {
 			for (const controller of controllers.values()) controller.abort(new Error("Pi session shutdown"));
 			controllers.clear();
-			runUi?.clear();
+			for (const clear of activeRows.values()) clear();
+			activeRows.clear();
 		});
 	};
 }

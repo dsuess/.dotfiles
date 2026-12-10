@@ -7,8 +7,36 @@ import { inspectCandidate, loadBaseline, saveBaseline } from './candidate.mjs';
 import { runSubagent } from '../subagent/runtime.js';
 import { diagramErrors, review } from './viewer.ts';
 import { Text } from '@earendil-works/pi-tui';
-import { createSpecProgress, PROGRESS_KEY } from './progress.ts';
+import { PROGRESS_KEY } from './progress.ts';
+import { createSpecTasks } from './tasks.ts';
+import { reserveSpec } from '../tasks/admission.ts';
 import type { Role } from './graph.ts';
+
+type Draft = { spec: string } | { error: string };
+
+function findDraft(text: string): Draft | undefined {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  let fence: { marker: string; start: number; spec: boolean } | undefined;
+  for (const [i, line] of lines.entries()) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!match) continue;
+    const [, marker, info] = match;
+    if (fence) {
+      if (marker[0] !== fence.marker[0] || marker.length < fence.marker.length || info.trim()) continue;
+      if (fence.spec) {
+        if (marker !== fence.marker) return { error: 'The pi-outcome-spec fences must match.' };
+        if (lines.slice(i + 1).some(line => line.trim())) return { error: 'Put one pi-outcome-spec block at the end of the reply.' };
+        const spec = lines.slice(fence.start + 1, i).join('\n').trim();
+        if (!spec || spec.length > 16000) return { error: 'The draft must contain 1–16000 characters.' };
+        return { spec };
+      }
+      fence = undefined;
+    } else {
+      fence = { marker, start: i, spec: marker[0] === '`' && info.trim() === 'pi-outcome-spec' };
+    }
+  }
+  return fence?.spec ? { error: 'The pi-outcome-spec block is missing its closing fence.' } : undefined;
+}
 
 export default function (pi: ExtensionAPI) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return;
@@ -21,6 +49,11 @@ export default function (pi: ExtensionAPI) {
   pi.on('session_shutdown', () => { running?.abort(); cancelProgress?.(); });
   async function drive(args: string, ctx: ExtensionContext) {
     if (running || !ctx.hasUI || !ctx.isIdle()) throw new Error('Workflow requires an idle interactive session');
+    const releaseSpec = reserveSpec(ctx.sessionManager);
+    try { return await driveReserved(args, ctx); }
+    finally { releaseSpec(); }
+  }
+  async function driveReserved(args: string, ctx: ExtensionContext) {
     if (process.env.PI_SRT_ROUTING === '1' && (!process.env.PI_SRT_ROUTING_LEASE || process.env.PI_SRT_ROUTING_WORKSPACE_ROOT !== ctx.cwd)) throw new Error('A ready routed workspace is required');
     const models = JSON.parse(await readFile(path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), '.pi/agent'), 'settings.json'), 'utf8')).workflowModels ?? {};
     for (const role of ['planner','worker','verifier']) {
@@ -37,13 +70,10 @@ export default function (pi: ExtensionAPI) {
     running = new AbortController();
     // Subagents run while the parent agent is idle; keep Herdr from reporting idle.
     pi.events.emit('herdr:working', { active: true });
-    const progress = createSpecProgress(ctx.ui, (label, timestamp) => pi.appendEntry(PROGRESS_KEY, { label, timestamp }));
-    let announced = false;
-    const phase = (label: string, heartbeat = true) => { announced = true; progress.phase(label, heartbeat); };
-    cancelProgress = () => {
-      if (announced) phase('Cancelled', false);
-      progress.close();
-    };
+    // RPC keeps its existing progress widget. TUI uses the shared Tasks widget.
+    const tasks = createSpecTasks(ctx, (label, timestamp) => pi.appendEntry(PROGRESS_KEY, { label, timestamp }));
+    const phase = tasks.phase;
+    cancelProgress = () => tasks.close(true);
     let previousRole: Role | undefined;
     let lock;
     try {
@@ -72,7 +102,7 @@ export default function (pi: ExtensionAPI) {
         ctx.ui.setStatus('spec-driven-development', `Spec: ${role}`);
         phase(role === 'planner' ? (previousRole === 'worker' ? 'Planner — revising plan' : 'Planner — planning')
           : role === 'worker' ? (previousRole === 'verifier' ? 'Worker — repairing findings' : 'Worker — implementing')
-            : 'Verifier — checking candidate');
+            : 'Verifier — checking candidate', true, models[role]);
         previousRole = role;
         const allowed = role === 'planner' ? ['read','grep','find','ls'] : role === 'worker' ? ['read','grep','find','ls','write','edit','bash'] : ['read','grep','find','ls','bash'];
         const before = role === 'verifier' ? await inspectCandidate(ctx.cwd) : undefined;
@@ -85,7 +115,7 @@ export default function (pi: ExtensionAPI) {
         const r = await runSubagent({ prompt, model: models[role], thinkingLevel: 'high', cwd: ctx.cwd,
           systemPrompt: `${ctx.getSystemPrompt()}\nYou are the private ${role} in an accepted spec workflow, not the user-facing assistant. ${role === 'planner' ? 'Return your private plan.' : 'After using tools, your entire final response MUST be exactly the requested JSON object, starting with { and ending with }. Do not preface or explain it.'}`, activeTools: allowed.filter(x => pi.getActiveTools().includes(x)), signal,
           onEvent(e) {
-            progress.event(e);
+            tasks.event(e, signal?.aborted);
             if (role !== 'verifier' || e.toolName !== 'bash') return;
             if (e.type === 'tool_execution_start') commands.set(e.toolCallId, e.args.command);
             if (e.type === 'tool_execution_end' && commands.has(e.toolCallId)) evidence.push({ command: commands.get(e.toolCallId)!, output: JSON.stringify(e.result).slice(0, 1500), failed: !!e.isError });
@@ -111,7 +141,7 @@ export default function (pi: ExtensionAPI) {
         if (id !== runId) pi.appendEntry(marker, { runId: id });
       } });
       phase(`Finished — ${result.disposition}`, false);
-      progress.close();
+      tasks.close();
       pi.sendMessage({ customType: 'spec-driven-development', content: `Spec run: ${result.disposition}\n${result.summary}\n${[...(result.questions ?? []), ...(result.observations ?? []).map(o => `${o.criterion}: ${o.observed}`), ...(result.evidence ?? []).map(e => `${e.command}: ${e.output}`)].join('\n')}`, display: true });
       pi.appendEntry(marker, {runId: null});
       if (tui(ctx)) await review(ctx, { title: `Spec run: ${result.disposition}`, editorCommand: '', text: [String(result.summary),
@@ -119,10 +149,10 @@ export default function (pi: ExtensionAPI) {
         ...(result.observations?.length ? ['## Observations', ...result.observations.map((o: any) => `- **${o.criterion}**: ${o.observed}`)] : []),
         ...(result.evidence?.length ? ['## Evidence', ...result.evidence.map((e: any) => `\`${e.command}\`${e.failed ? ' (failed)' : ''}\n\n\`\`\`\n${e.output}\n\`\`\``)] : [])].join('\n\n') }, false);
     } catch (error) {
-      if (announced) phase(running.signal.aborted ? 'Cancelled' : 'Failed — see error', false);
+      tasks.fail(running.signal.aborted);
       throw error;
     } finally {
-      progress.close();
+      tasks.close();
       cancelProgress = undefined;
       try { await lock?.close(); }
       finally { running = undefined; pi.events.emit('herdr:working', { active: false }); ctx.ui.setStatus('spec-driven-development', undefined); }
@@ -132,21 +162,22 @@ export default function (pi: ExtensionAPI) {
   // A completed assistant draft may open review, never authorize a writer. Only
   // inspect the final response of this turn, not repository text or chat history.
   // A draft whose diagrams would not render goes back to the model, never to the user.
-  let draft: string | undefined, rewrites = 0;
+  let draft: Draft | undefined, rewrites = 0;
   pi.on('input', event => { if (event.source !== 'extension') rewrites = 0; });
   pi.on('agent_start', () => { draft = undefined; });
   pi.on('message_end', event => {
     if (event.message.role !== 'assistant') return;
     draft = undefined;
     if (event.message.stopReason !== 'stop') return;
-    const parts = event.message.content.filter(c => c.type === 'text');
-    if (parts.length !== 1 || parts[0].text.length > 16000) return;
-    const text = parts[0].text.trim();
-    draft = /^(`{3,})pi-outcome-spec\n([\s\S]+?)\n\1$/.exec(text)?.[2]?.trim();
+    draft = findDraft(event.message.content.filter(c => c.type === 'text').map(c => c.text).join('\n'));
   });
   pi.on('agent_settled', async (event, ctx) => {
-    const spec = draft; draft = undefined;
-    if (!spec || running || event.aborted || !ctx.hasUI || ctx.hasPendingMessages()) return;
+    const candidate = draft; draft = undefined;
+    if (!candidate || event.aborted || !ctx.hasUI) return;
+    const notShown = (reason: string) => pi.sendMessage({ customType: 'spec-driven-development', content: `Spec draft not shown: ${reason} Use /drive-with-spec to review it manually.`, display: true });
+    if ('error' in candidate) { notShown(candidate.error); return; }
+    if (running || ctx.hasPendingMessages()) { notShown('A workflow or queued message is pending.'); return; }
+    const { spec } = candidate;
     const errors = tui(ctx) ? diagramErrors(spec, (process.stdout.columns || 100) - 2) : [];
     if (errors.length && rewrites < 2) {
       rewrites++;
