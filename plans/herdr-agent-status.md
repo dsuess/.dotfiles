@@ -1,0 +1,10 @@
+# Herdr agent status
+
+- Keep the Agents sidebar icon-only: the state dots are enough, so do not add `state_text` words.
+- Keep Pi working through automatic continuation until `agent_settled`, with feedback taking precedence. Test the lifecycle and retired callbacks; do not infer activity from a goal record.
+- Keep Pi working while extension work outlives the agent loop. Extensions emit `herdr:working` `{ active }` edges, like `herdr:blocked`; the Herdr reporter reports `working` while any hold is active and `blocked` still wins. A spec run (`/drive-with-spec`) holds it from start to finish, because its subagents run while the parent agent is idle. Session shutdown drops all holds.
+- Keep Claude working in `/goal` mode while background work runs. A local override (`herdr/agent-detection/claude.toml`) adds `goal_background_work_working` at priority 960. That beats the composer's idle rule (950) and stays below the live blocked forms (980). It matches only when `◎ /goal active` renders directly above the live prompt box and either a background pill (`N shells`, `monitors`, `subagents`, …) appears in the footer or a running agent row appears in the task panel.
+  - Outside `/goal`, long-lived shells such as dev servers keep ordinary idle.
+  - Permission-prompt text vetoes the rule, so the 840/850 permission rules still report `blocked`.
+  - The override shadows remote Claude manifest updates. Review it whenever Herdr ships a new `claude.toml`.
+- Validate with `herdr/agent-detection/test/run.sh`, which loads the override through a temporary `XDG_CONFIG_HOME`. It checks working, idle, stale-transcript, typed-prompt and permission fixtures. Also run the Pi lifecycle tests (`ui-performance/herdr.test.mjs`, `spec-driven-development/herdr.test.mjs`). The full Pi gate and deployment (`./install.sh config`, then `herdr server reload-agent-manifests`) must run on the host. After deployment, a live `/goal` pane with an idle main turn and running shells reported `working` (`goal_background_work_working`), and a pane with shells but no goal stayed idle.

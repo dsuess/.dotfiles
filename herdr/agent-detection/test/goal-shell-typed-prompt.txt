@@ -1,0 +1,8 @@
+⏺ Started the test run in the background.
+
+                                                            ◎ /goal active (2h)
+────────────────────────────────────────────────────────────────────────────────
+❯ check why the footer says · 3 shells
+────────────────────────────────────────────────────────────────────────────────
+   ~/.dotfiles  Opus 5.5  12%
+  -- INSERT -- ⏵⏵ auto mode on · ← 1 agent

@@ -1,6 +1,7 @@
 // installed by herdr
 // managed by herdr; reinstalling or updating the integration overwrites this file.
-// LOCAL PATCH: preserve non-blocking startup and lifecycle retirement when regenerating.
+// LOCAL PATCH: preserve non-blocking startup, lifecycle retirement, and `herdr:working`
+// background-work holds when regenerating.
 // HERDR_INTEGRATION_ID=pi
 // HERDR_INTEGRATION_VERSION=8
 // @ts-nocheck
@@ -182,6 +183,8 @@ export function createHerdrAgentStateExtension(report = reportSession, state = q
     }
 
     let agentActive = false;
+    // Extension work that continues while the agent loop is idle, such as a spec run.
+    let workingCount = 0;
     let blockedCount = 0;
     let blockedMessage: string | undefined;
     let lastState: AgentState | undefined;
@@ -192,7 +195,7 @@ export function createHerdrAgentStateExtension(report = reportSession, state = q
       if (blockedCount > 0) {
         return { state: "blocked" as const, message: blockedMessage };
       }
-      if (agentActive) {
+      if (agentActive || workingCount > 0) {
         return { state: "working" as const, message: undefined };
       }
       return { state: "idle" as const, message: undefined };
@@ -226,6 +229,14 @@ export function createHerdrAgentStateExtension(report = reportSession, state = q
       publishState();
     });
 
+    pi.events.on("herdr:working", (data) => {
+      if (!rootSession) {
+        return;
+      }
+      workingCount = data?.active ? workingCount + 1 : Math.max(0, workingCount - 1);
+      publishState();
+    });
+
     pi.on("session_start", async (event, ctx) => {
       // TUI only: RPC/JSON/print modes are headless (no PTY herdr can display),
       // and RPC still reports hasUI=true, so mode is the reliable gate.
@@ -242,6 +253,7 @@ export function createHerdrAgentStateExtension(report = reportSession, state = q
 
     pi.on("session_shutdown", () => {
       rootSession = false;
+      workingCount = 0;
       reportGeneration++;
       queuedState = undefined;
     });

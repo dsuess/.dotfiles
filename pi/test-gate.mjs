@@ -23,7 +23,7 @@ function run(label, command, args, cwd = root) {
 
 const deterministic = [
   ["spec graph dependencies", "npm", ["ci", "--ignore-scripts"], path.join(root, "agent/extensions/pi-spec-driven-development")],
-  ["spec workflow", "node", ["--test", "spec-driven-development/graph.test.mjs", "spec-driven-development/recovery.test.mjs", "spec-driven-development/candidate.test.mjs", "spec-driven-development/worktree-lock.test.mjs"]],
+  ["spec workflow", "node", ["--test", "spec-driven-development/graph.test.mjs", "spec-driven-development/recovery.test.mjs", "spec-driven-development/candidate.test.mjs", "spec-driven-development/worktree-lock.test.mjs", "spec-driven-development/herdr.test.mjs", "spec-driven-development/viewer.test.mjs"]],
   ["Herdr Shift+Enter", "node", ["--test", "agent/extensions/herdr-shift-enter/input.test.mjs"]],
   ["session archives", "node", ["--test", "agent/extensions/session-archive/archive.test.mjs", "agent/extensions/session-archive/adversarial.test.mjs", "agent/extensions/session-archive/compact.test.mjs", "agent/extensions/session-archive/runtime.test.mjs"]],
   ["MCP configuration inventory", "node", ["--test", "agent/extensions/mcp-inventory/inventory.test.mjs"]],

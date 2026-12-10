@@ -1,0 +1,15 @@
+⏺ Started the test run in the background.
+
+                                                            ◎ /goal active (2h)
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+
+   npm test
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for: npm test
+   3. No
+
+ Esc to cancel · Tab to amend · ctrl+e to explain
+  -- INSERT -- ⏵⏵ auto mode on · 1 shell · ← 1 agent

@@ -35,6 +35,8 @@ export default function (pi: ExtensionAPI) {
     if (runId && args.trim()) throw new Error('This session has a pending run. Use /drive-with-spec without arguments to recover it.');
     if (running) throw new Error('A workflow is already running');
     running = new AbortController();
+    // Subagents run while the parent agent is idle; keep Herdr from reporting idle.
+    pi.events.emit('herdr:working', { active: true });
     const progress = createSpecProgress(ctx.ui, (label, timestamp) => pi.appendEntry(PROGRESS_KEY, { label, timestamp }));
     let announced = false;
     const phase = (label: string, heartbeat = true) => { announced = true; progress.phase(label, heartbeat); };
@@ -123,7 +125,7 @@ export default function (pi: ExtensionAPI) {
       progress.close();
       cancelProgress = undefined;
       try { await lock?.close(); }
-      finally { running = undefined; ctx.ui.setStatus('spec-driven-development', undefined); }
+      finally { running = undefined; pi.events.emit('herdr:working', { active: false }); ctx.ui.setStatus('spec-driven-development', undefined); }
     }
   }
   pi.registerCommand('drive-with-spec', { description: 'Review the spec or resume a pending run', handler: drive });

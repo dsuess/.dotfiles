@@ -1,0 +1,11 @@
+⏺ Started the test run in the background.
+
+                                                            ◎ /goal active (2h)
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+   ~/.dotfiles  Opus 5.5  12%
+  -- INSERT -- ⏵⏵ auto mode on · 2 shells · ← 1 agent
+
+  ⏺ main
+  ◯ general-purpose  Run the suite                                        7s · ↓ 21.9k tokens

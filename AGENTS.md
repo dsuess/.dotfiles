@@ -36,6 +36,8 @@ Always commit a plan document in the same commit as the changes that implement i
 
 - For Graphite stack discovery, honor every configured trunk in `trunks`, not only the primary `trunk`. A PR against an integration branch with no parent PR requires that branch to be registered as a trunk; merge readiness is unrelated.
 
+- Keep Herdr's Agents sidebar state icon-only. Do not add `state_text` words; the state dots are enough.
+
 ## Installation
 
 Never run `./install.sh` inside a sandboxed harness session. Run installation and deployment only from an ordinary host terminal. The installer changes home-directory files and requires the real host environment.

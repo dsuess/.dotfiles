@@ -39,7 +39,7 @@ test('a busy linked worktree skips approval; another linked worktree can reach a
   assert.equal(os.homedir(),root);
   const drive = async (cwd, confirm) => {
     process.env.PI_SRT_ROUTING_WORKSPACE_ROOT = cwd;
-    let handler; register({on(){},registerEntryRenderer(){},registerCommand(_name, definition){handler = definition.handler;}});
+    let handler; register({on(){},events:{emit(){}},registerEntryRenderer(){},registerCommand(_name, definition){handler = definition.handler;}});
     await handler('spec',{cwd,hasUI:true,isIdle:()=>true,modelRegistry:{find:()=>true},sessionManager:{getSessionFile:()=>session,getBranch:()=>[],getSessionId:()=> 'fixture'},ui:{confirm,setStatus(){}}});
   };
   const fd = await lockWorktree(path.join(root,'.pi/private-spec-runs/locks'),first);
@@ -71,7 +71,7 @@ test('an unrouted parent registers the command and reaches approval; a child doe
   const history = [], widgets = [];
   const registered = () => {
     const commands = [];
-    register({on(){},registerEntryRenderer(){},appendEntry(type, data){history.push({type, data});},registerCommand(name, definition){commands.push([name, definition.handler]);}});
+    register({on(){},events:{emit(){}},registerEntryRenderer(){},appendEntry(type, data){history.push({type, data});},registerCommand(name, definition){commands.push([name, definition.handler]);}});
     return commands;
   };
   const [[name, handler]] = registered();
