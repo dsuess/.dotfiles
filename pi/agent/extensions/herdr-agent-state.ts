@@ -183,8 +183,9 @@ export function createHerdrAgentStateExtension(report = reportSession, state = q
     }
 
     let agentActive = false;
-    // Extension work that continues while the agent loop is idle, such as a spec run.
+    // Extension work that continues while the parent agent loop is idle.
     let workingCount = 0;
+    const subagentRuns = new Set<string>();
     let blockedCount = 0;
     let blockedMessage: string | undefined;
     let lastState: AgentState | undefined;
@@ -237,6 +238,21 @@ export function createHerdrAgentStateExtension(report = reportSession, state = q
       publishState();
     });
 
+    function trackSubagents(change: () => void) {
+      if (!rootSession) return;
+      const wasActive = subagentRuns.size > 0;
+      change();
+      const active = subagentRuns.size > 0;
+      if (active !== wasActive) pi.events.emit("herdr:working", { active });
+    }
+    for (const [event, start] of [["started", true], ["workflow_started", true],
+      ["completed", false], ["failed", false], ["workflow_settled", false]] as const) {
+      pi.events.on(`subagents:${event}`, ({ id } = {}) => {
+        if (typeof id === "string") trackSubagents(() => start ? subagentRuns.add(id) : subagentRuns.delete(id));
+      });
+    }
+    pi.events.on("subagents:disposed", () => trackSubagents(() => subagentRuns.clear()));
+
     pi.on("session_start", async (event, ctx) => {
       // TUI only: RPC/JSON/print modes are headless (no PTY herdr can display),
       // and RPC still reports hasUI=true, so mode is the reliable gate.
@@ -253,6 +269,7 @@ export function createHerdrAgentStateExtension(report = reportSession, state = q
 
     pi.on("session_shutdown", () => {
       rootSession = false;
+      subagentRuns.clear();
       workingCount = 0;
       reportGeneration++;
       queuedState = undefined;

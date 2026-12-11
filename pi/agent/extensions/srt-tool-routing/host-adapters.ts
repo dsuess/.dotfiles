@@ -29,9 +29,10 @@ const EXTENSION_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const SRT_ROUTING_EXTENSION_PATH = path.join(EXTENSION_DIR, "index.ts");
 
 export const HOST_ADAPTER_NAMES = Object.freeze([
-  "subagent",
-  "shell_bg_start",
-  "shell_bg_query",
+  "Agent",
+  "SubagentWorkflow",
+  "get_subagent_result",
+  "steer_subagent",
   "ketch_search",
   "ketch_scrape",
   "ketch_code",
@@ -92,12 +93,12 @@ export function createHostAdapterManifest(): ReadonlyMap<string, AdapterSpec> {
     ]),
   });
 
-  specs.push({ name: "shell_bg_start", hostEffects: Object.freeze(["start an admitted conversation-local managed Bash job"]) });
-  specs.push({ name: "shell_bg_query", hostEffects: Object.freeze(["read bounded conversation-local shell job state"]) });
-  specs.push({
-    name: "subagent",
-    hostEffects: Object.freeze(["spawn one local child Pi process", "bounded temporary prompt/output files"]),
-  });
+  specs.push(
+    { name: "Agent", hostEffects: Object.freeze(["orchestrate an in-process child Pi session", "record child progress and output"]) },
+    { name: "SubagentWorkflow", hostEffects: Object.freeze(["orchestrate a scripted sequence of child Pi sessions", "journal workflow progress and results"]) },
+    { name: "get_subagent_result", hostEffects: Object.freeze(["read the conversation's subagent status and results"]) },
+    { name: "steer_subagent", hostEffects: Object.freeze(["send a message to one of the conversation's running subagents"]) },
+  );
   for (const name of ["ketch_search", "ketch_scrape", "ketch_code", "ketch_docs", "ketch_crawl"]) {
     specs.push({
       name,

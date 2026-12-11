@@ -1110,45 +1110,24 @@ test("module re-evaluation retains trusted reload state, not transcript or envir
   assert.equal(restarted.snapshot().mode, "on");
 });
 
-test("actual child-runtime environment selection does not transmit parent off authority", async (t) => {
-  const { EventEmitter } = await import("node:events");
-  const { PassThrough } = await import("node:stream");
-  const { runSubagent } = await import("../subagent/runtime.js");
-  const parent = createHarness(t);
-  await parent.emit("session_start", { reason: "startup" });
-  await parent.emit("input");
-  await parent.control.setMode("off", parent.ctx);
-  let childEnv;
-  await runSubagent({
-    prompt: "Report mode", model: "test-provider/test-model", thinkingLevel: "high",
-    cwd: process.cwd(), systemPrompt: "OFF — host access (parent conversation only)", activeTools: parent.active(),
-  }, {
-    baseEnv: parent.env,
-    spawnImpl(_command, args, options) {
-      childEnv = options.env;
-      assert.ok(args.includes("--no-builtin-tools"));
-      assert.equal(args.includes("--yolo"), false);
-      const child = new EventEmitter();
-      child.stdin = new PassThrough();
-      child.stdout = new PassThrough();
-      child.stderr = new PassThrough();
-      queueMicrotask(() => {
-        child.stdout.end(`${JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "on" }], stopReason: "stop" } })}\n`);
-        child.stderr.end();
-        child.emit("close", 0, null);
-      });
-      return child;
-    },
-  });
-  assert.equal(childEnv.PI_SRT_ROUTING_LEASE, parent.env.PI_SRT_ROUTING_LEASE);
-  assert.equal(Object.values(childEnv).includes("off"), false);
-  const child = createHarness(t, { env: childEnv });
-  await child.emit("session_start", { reason: "startup" });
-  await child.emit("input");
-  assert.equal(child.control.getMode().mode, "on");
-  assert.equal(parent.control.getMode().mode, "off");
-  await child.emit("session_shutdown", { reason: "quit" });
-  await parent.emit("session_shutdown", { reason: "quit" });
+test("in-process child tools never inherit parent off authority and retire with the controller", async (t) => {
+  const { routedSubagentTools } = await jiti.import(new URL('./subagent-authority.ts', import.meta.url).pathname);
+  const client = fakeClient();
+  const parent = createHarness(t, { client });
+  const tools = () => routedSubagentTools(parent.ctx, process.cwd(), ['bash']);
+  assert.throws(tools, /active SRT route/);
+  await parent.emit('session_start', { reason: 'startup' });
+  await parent.emit('input');
+  await parent.control.setMode('off', parent.ctx);
+  assert.equal(parent.control.getMode().mode, 'off');
+  const [bash] = tools();
+  const execute = () => bash.execute('child-test', { command: 'printf native-not-allowed' });
+  assert.equal((await execute()).content[0].text, 'ok');
+  client.failTransport();
+  await assert.rejects(execute(), /controller transport unavailable/);
+  await parent.emit('session_shutdown', { reason: 'quit' });
+  assert.throws(tools, /active SRT route/);
+  await assert.rejects(execute(), /authority has retired/);
 });
 
 test("entrypoint attaches isolated policy services, retains snapshots only for reload, and forwards no snapshot to children", async (t) => {

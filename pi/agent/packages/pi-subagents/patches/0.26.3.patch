@@ -1,0 +1,106 @@
+--- a/src/agent-runner.ts
++++ b/src/agent-runner.ts
+@@ -21,6 +21,7 @@
+   SessionManager,
+   SettingsManager,
+ } from "@earendil-works/pi-coding-agent";
++import { routedLaunch, routedSubagentTools } from "../../../../../../extensions/srt-tool-routing/subagent-authority.ts";
+ import { abortable } from "./abortable.js";
+ import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
+ import { getCacheRetention, installCacheRetention } from "./cache-retention.js";
+@@ -878,6 +879,8 @@
+
+   // Resolve working directory: worktree override > parent cwd
+   const effectiveCwd = options.cwd ?? ctx.cwd;
++  const routed = routedLaunch();
++  if (routed && effectiveCwd !== ctx.cwd) throw new Error("Routed subagents must use the parent workspace");
+   // Filesystem work happens in effectiveCwd; config discovery in configCwd.
+   // They differ only for SpawnOptions.cwd spawns (config stays with the parent).
+   const configCwd = options.configCwd ?? effectiveCwd;
+@@ -895,7 +898,7 @@
+
+   // Resolved here, not by each caller: mention and RPC spawns pass no `isolated`,
+   // and the agent file's value must hold on every path.
+-  const isolated = agentConfig?.isolated ?? options.isolated;
++  const isolated = routed || (agentConfig?.isolated ?? options.isolated);
+   // Resolve extensions/skills: isolated overrides to false
+   const extensions = isolated ? false : config.extensions;
+   // Nulling excludes under isolated also suppresses the orphaned-exclude warning —
+@@ -920,7 +923,7 @@
+
+   // Persistent memory: detect write capability and branch accordingly.
+   // Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
+-  if (agentConfig?.memory) {
++  if (!routed && agentConfig?.memory) {
+     const existingNames = new Set(toolNames);
+     const effectivelyHas = (name: string) => existingNames.has(name) && !disallowedSet?.has(name);
+     const hasWriteTools = effectivelyHas("write") || effectivelyHas("edit");
+@@ -1370,6 +1373,11 @@
+     sessionOpts.thinkingLevel = thinkingLevel;
+   }
+
++  if (routed) {
++    const tools = routedSubagentTools(ctx, effectiveCwd, sessionTools ?? []);
++    sessionOpts.customTools = [...tools, ...structuredTools];
++    sessionOpts.tools = sessionOpts.customTools.map(tool => tool.name);
++  }
+   const { session, modelFallbackMessage } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
+   // Pi could not use the model the reopened conversation recorded and fell back
+   // to its default. Warned the way pi warns at its own session start, and the
+--- a/src/agent-manager.ts
++++ b/src/agent-manager.ts
+@@ -30,6 +30,7 @@
+ import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, Pool, SubagentType, ThinkingLevel } from "./types.js";
+ import { addUsage, type LifetimeUsage } from "./usage.js";
+ import type { CompiledSchema } from "./workflow/json-schema.js";
++import { routedLaunch } from "../../../../../../extensions/srt-tool-routing/subagent-authority.ts";
+ import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.js";
+
+ export type OnAgentComplete = (record: AgentRecord) => void;
+@@ -843,6 +844,10 @@
+         ? options.isolation
+         : getAgentConfig(type)?.isolation ?? options.isolation;
+     let worktreeCwd: string | undefined;
++    if (isolation === "worktree" && routedLaunch()) {
++      this.chargePool(record.chargedPool, -1);
++      throw new Error("Child-managed worktrees are unavailable under SRT; use a parent session in the target worktree");
++    }
+     if (isolation === "worktree" && isWorktreeIsolationEnabled()) {
+       const wt = await createWorktree(pi, baseCwd, id);
+       if (!wt) {
+@@ -1915,7 +1920,7 @@
+     const sessions = [...this.agents.values()].map(record => record.session);
+     this.agents.clear();
+     this.startups.clear();
+-    if (pi) {
++    if (pi && !routedLaunch()) {
+       // Prune any orphaned git worktrees (crash recovery). Detached: dispose runs
+       // on the shutdown path, which cannot wait for git. Started before the awaited
+       // shutdown below rather than after it, so the git calls have that window to
+--- a/src/workflow/host.ts
++++ b/src/workflow/host.ts
+@@ -219,6 +219,9 @@
+    * decided from one behaviour, whichever route the command took.
+    */
+   async function executeGate(command: string, cwd: string): Promise<WorkflowGateResult> {
++    if (process.env.PI_SRT_ROUTING === "1" || process.env.PI_SRT_ROUTING_SANDBOX === "1") {
++      return { ok: false, output: "Workflow shell gates are unavailable under SRT; run checks in a verifier agent instead" };
++    }
+     const result = await pi.exec(GATE_SHELL[0], [GATE_SHELL[1], command], {
+       cwd,
+       timeout: deps.gateTimeoutMs ?? DEFAULT_GATE_TIMEOUT_MS,
+@@ -291,6 +294,14 @@
+     async spawnAgent(request) {
+       const dispatch = resolveSpawnType(request.agentType);
+       if (!dispatch.ok) return { ok: false, error: dispatch.message };
++      if (dispatch.fellBackFrom && /^outcome-(implementer|reviewer|verifier)$/i.test(request.agentType ?? "")) {
++        return { ok: false, error: `Required workflow role ${request.agentType} is unavailable` };
++      }
++      if (dispatch.type === "outcome-implementer") {
++        if (!ctx.hasUI || deps.signal?.aborted || !await ctx.ui.confirm("Accept this outcome and start implementation?", request.prompt) || deps.signal?.aborted) {
++          return { ok: false, error: "Implementation requires explicit user approval" };
++        }
++      }
+
+       // Same precedence as the Agent tool: the caller's model wins, the agent
+       // definition's is next, and the parent's is the floor. A model the script

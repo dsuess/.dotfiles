@@ -1,0 +1,7 @@
+{
+  "name": "@dsuess/pi-subagents-routed",
+  "private": true,
+  "type": "module",
+  "pi": { "extensions": ["./index.ts"] },
+  "dependencies": { "@tintinweb/pi-subagents": "0.26.3" }
+}

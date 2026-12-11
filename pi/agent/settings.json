@@ -12,11 +12,6 @@
     "anthropic/claude-fable-5-1",
     "anthropic/claude-haiku-4-5"
   ],
-  "workflowModels": {
-    "planner": "litellm/gpt-6.2-sol",
-    "worker": "litellm/gpt-6.1-terra",
-    "verifier": "litellm/claude-opus-5-5"
-  },
   "editorPaddingX": 1,
   "quietStartup": true,
   "treeFilterMode": "user-only",
@@ -37,6 +32,7 @@
     "npm:pi-rtk-optimizer",
     "npm:pi-tuicr",
     "packages/ask-user-question",
+    "packages/pi-subagents",
     "git:github.com/Wade11s/pi-goal@3ae9069c6b5f629585ec07b6081a5ac9e9a1a919"
   ],
   "hideThinkingBlock": true,

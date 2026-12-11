@@ -82,7 +82,7 @@ test("/sandbox reports live controller state without settings or lifecycle mutat
     async connect() { return { client, status: currentStatus }; },
   })(pi);
   const ctx = {
-    hasUI: true, mode: "tui", cwd: "/physical/workspace",
+    hasUI: true, mode: "tui", cwd: "/physical/workspace", sessionManager: {},
     ui: {
       theme: { fg: (_color, value) => value }, setStatus() {},
       notify: (...args) => notifications.push(args),

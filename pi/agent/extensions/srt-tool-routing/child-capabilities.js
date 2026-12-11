@@ -15,7 +15,6 @@ export const AUDITED_CHILD_HOST_ADAPTERS = Object.freeze([
   "ketch_docs",
   "ketch_crawl",
   "ask_user_question",
-  "subagent",
   "mcp_list",
   "session_history",
 ]);

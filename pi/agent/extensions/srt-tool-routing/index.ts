@@ -7,10 +7,7 @@ import { getAgentDir, createMcpExtension, type ExtensionAPI, type ExtensionConte
 import { createAsyncWorkspaceApproval, createAsyncFilesystemConfiguration } from "./async-authority.mjs";
 import { preparation } from "./preparation.mjs";
 import { installReviewedMcp } from "./routed-mcp.mjs";
-import { installRoute, removeRoute, closeRuntime } from '../tasks/routing.ts';
-import { activityFor } from '../tasks/activity.ts';
-import { runNative } from '../tasks/native.mjs';
-
+import { installSubagentAuthority } from "./subagent-authority.ts";
 import { beginControllerStartupAsync, acquireControllerLease, ControllerClient, stopStartedController } from "../../../sandbox/client.mjs";
 import { createClientPolicyService, takeReloadPolicy, retainReloadPolicy } from "./policy-service.mjs";
 import {
@@ -246,7 +243,9 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
     let retired = false;
     let mode = new ConversationMode();
     let sessionManager: object | undefined;
+    let retireSubagentAuthority: (() => void) | undefined;
     let startupReady = false;
+    let subagentRouteReady = false;
     let verifyEffectivePolicy: () => Promise<void> = async () => {};
     let filesystemConfiguration: ReturnType<typeof createAsyncFilesystemConfiguration> | null = null;
     let policyService: ReturnType<typeof createClientPolicyService> | null = null;
@@ -511,6 +510,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
             delete env.PI_SRT_ROUTING_VM_ID;
           }
           startupReady = true;
+          subagentRouteReady = true;
           preparation(pi, "sandbox", null);
           publishStatus(status, ctx);
           traceStartup("routing_connection_audit_complete");
@@ -580,27 +580,6 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       },
     };
     dependencies.onControl?.(control);
-    const jobRoute = {
-      run(command: string, cwd: string, signal: AbortSignal, onData: (data: Buffer) => void) {
-        // Reserve synchronously before joining asynchronous readiness.
-        const gate = mode.reserve();
-        return gate.run(async (selected) => {
-          if (signal.aborted || retired) throw Object.assign(new Error('operation cancelled'), { code: 'cancelled' });
-          if (selected === 'on') {
-            if (!lastContext) throw new Error('Routing session has not started');
-            try { await startReadiness(lastContext); }
-            catch (error) {
-              if (signal.aborted || retired) throw Object.assign(new Error('operation cancelled'), { code: 'cancelled' });
-              throw error;
-            }
-            if (signal.aborted || retired) throw Object.assign(new Error('operation cancelled'), { code: 'cancelled' });
-            const client = getClient() as SandboxClient & { execManaged: (argv: string[], options: any) => Promise<any> };
-            return client.execManaged(['/bin/bash', '-c', command], { cwd, env: {}, signal, onEvent: (_stream: string, data: Buffer) => onData(data) });
-          }
-          return runNative(command, cwd, signal, onData);
-        });
-      },
-    };
 
     pi.on("session_start", async (event, ctx) => {
       await refreshProvenance();
@@ -615,7 +594,14 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       // This is extension initialization, not proof of the terminal's first render.
       if (ctx.hasUI) traceStartup("extension_session_start");
       lastContext = ctx;
-      installRoute(ctx.sessionManager, jobRoute);
+      retireSubagentAuthority = installSubagentAuthority(ctx.sessionManager, {
+        cwd, builtins: parseRequestedBuiltins(env.PI_SRT_ROUTING_BUILTIN_TOOLS),
+        getClient() {
+          const readyClient = getClient();
+          if (!subagentRouteReady) throw new Error('Subagent SRT routing has not completed readiness checks');
+          return readyClient;
+        },
+      });
       pi.setActiveTools([]);
       connectedStatus = { health: "not initialized" };
       emitLifecycle(lifecycleFromStatus(connectedStatus), ctx);
@@ -733,21 +719,12 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
           },
         };
       }
-      const operations = createModeBashOperations(getClient, mode.reserve());
-      if (ctx.mode !== 'tui' || typeof ctx.ui.setWidget !== 'function') return { operations };
-      const rows = activityFor(ctx.sessionManager, ctx.ui);
-      const id = `foreground:user:${randomBytes(8).toString('hex')}`;
-      return { operations: { exec(command, cwd, options) {
-        rows.start(id, '💻 Shell', 'running');
-        return operations.exec(command, cwd, options).finally(() => rows.remove(id));
-      } } };
+      return { operations: createModeBashOperations(getClient, mode.reserve()) };
     });
 
     pi.on("session_shutdown", async (event, ctx) => {
       retired = true;
-      removeRoute(ctx.sessionManager, jobRoute);
-      acquisitionAbort?.abort();
-      await closeRuntime(ctx.sessionManager);
+      retireSubagentAuthority?.();
       if (declarationsTask) clearImmediate(declarationsTask);
       declarationsTask = null;
       if (preparationTask) clearImmediate(preparationTask);
