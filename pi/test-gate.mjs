@@ -22,8 +22,8 @@ function run(label, command, args, cwd = root) {
 }
 
 const deterministic = [
-  ["pi-subagents dependencies", "npm", ["ci", "--ignore-scripts"], path.join(root, "agent/packages/pi-subagents")],
-  ["pi-subagents routing patch", "node", ["agent/packages/pi-subagents/patch.mjs"]],
+  ["pi-subagents dependencies", "npm", ["ci", "--ignore-scripts"], path.join(root, "agent/extensions/pi-subagents")],
+  ["pi-subagents routing patch", "node", ["agent/extensions/pi-subagents/patch.mjs"]],
   ["pi-subagents migration", "node", ["--test", "subagents/test/herdr.test.mjs", "subagents/test/workflow.test.mjs", "subagents/test/routing-smoke.test.mjs"]],
   ["Herdr Shift+Enter", "node", ["--test", "agent/extensions/herdr-shift-enter/input.test.mjs"]],
   ["session archives", "node", ["--test", "agent/extensions/session-archive/archive.test.mjs", "agent/extensions/session-archive/adversarial.test.mjs", "agent/extensions/session-archive/compact.test.mjs", "agent/extensions/session-archive/runtime.test.mjs"]],

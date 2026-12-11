@@ -7,7 +7,7 @@ import { createPiJiti } from '../../test-helpers.mjs';
 import { acquireControllerLease, beginControllerStartup, stopStartedController } from '../../sandbox/client.mjs';
 
 const jiti = await createPiJiti(import.meta.url);
-const upstream = '../../agent/packages/pi-subagents/node_modules/@tintinweb/pi-subagents/src/';
+const upstream = '../../agent/extensions/pi-subagents/node_modules/@tintinweb/pi-subagents/src/';
 const { runAgent } = await jiti.import(`${upstream}agent-runner.ts`);
 const { createWorkflowHost } = await jiti.import(`${upstream}workflow/host.ts`);
 const { registerAgents } = await jiti.import(`${upstream}agent-types.ts`);

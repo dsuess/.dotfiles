@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const root = new URL('./node_modules/@tintinweb/pi-subagents/', import.meta.url);
 const files = {
   'src/agent-runner.ts': ['ac33f63ae7f7978365ff17d96de2b9b9d328c9625a58c2b60529cd50ad37505f', 'b421242cd4715ee95340d895533c232f792f283a115317ee754cb03944182192'],
+  'src/custom-agents.ts': ['46894569f3e2884ea97bbe305c80b37d2ace9acd7ef17bc6a680bfebf9d75cd9', '983d0084e10ad0f11791e080921a1801ed300ddff9c93cc4866abc56e142e10b'],
   'src/agent-manager.ts': ['8be90e7995b7f6ee873c9b57313c6847085148df59d070f6f9e4b0a096b69d6a', '7d92dd8e81964df23ff8ddf89f822e9f5a6dcbafba546c50ff9af0c72de7e694'],
   'src/workflow/host.ts': ['b944f052d561e515bf6897b6e84d567f10e66beb931f519cdfb2a6272e243649', 'da5e9f0075beed0d9f6378a3847ad1fab46793a8a195f48bbb47a4fe8a6d8e53'],
 };

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { createPiJiti } from '../../test-helpers.mjs';
 
 const jiti = await createPiJiti(import.meta.url);
-const upstream = '../../agent/packages/pi-subagents/node_modules/@tintinweb/pi-subagents/src/';
+const upstream = '../../agent/extensions/pi-subagents/node_modules/@tintinweb/pi-subagents/src/';
 const { runWorkflow } = await jiti.import(`${upstream}workflow/runtime.ts`);
 const { createWorkflowHost } = await jiti.import(`${upstream}workflow/host.ts`);
 const { loadCustomAgents } = await jiti.import(`${upstream}custom-agents.ts`);
@@ -65,3 +65,21 @@ for (const [label, responses, options, disposition, calls] of [
     assert.deepEqual(run.calls, calls);
   });
 }
+
+test('the launcher environment overrides role models, defaulting to the agent files', t => {
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir.pathname;
+  t.after(() => {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    delete process.env.PI_SUBAGENT_MODEL_OUTCOME_REVIEWER;
+    delete process.env.PI_SUBAGENT_MODEL_OUTCOME_VERIFIER;
+  });
+  const defaults = loadCustomAgents('/nonexistent-test-project', true);
+  process.env.PI_SUBAGENT_MODEL_OUTCOME_REVIEWER = 'anthropic/claude-sonnet-5-5';
+  process.env.PI_SUBAGENT_MODEL_OUTCOME_VERIFIER = '';
+  const configs = loadCustomAgents('/nonexistent-test-project', true);
+  assert.equal(configs.get('outcome-reviewer').model, 'anthropic/claude-sonnet-5-5');
+  assert.equal(configs.get('outcome-verifier').model, defaults.get('outcome-verifier').model);
+  assert.equal(configs.get('outcome-implementer').model, defaults.get('outcome-implementer').model);
+  assert.ok(defaults.get('outcome-reviewer').model);
+});

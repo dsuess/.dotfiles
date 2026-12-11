@@ -347,7 +347,7 @@ cmd_config() {
                 else
                     (cd "$dir" && npm install --omit=dev --ignore-scripts --no-package-lock)
                 fi
-                if [[ "$source_pkg" == "$SCRIPT_DIR/pi/agent/packages/pi-subagents/package.json" ]]; then
+                if [[ "$source_pkg" == "$SCRIPT_DIR/pi/agent/extensions/pi-subagents/package.json" ]]; then
                     node "$dir/patch.mjs" || return 1
                 fi
             fi
