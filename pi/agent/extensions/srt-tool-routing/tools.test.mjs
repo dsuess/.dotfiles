@@ -101,7 +101,7 @@ test("trusted host effects are explicit source-controlled data", () => {
   assert.match(effects.mcp_list.join(" "), /no server execution or connections/);
   assert.deepEqual(Object.keys(effects).sort(), [
     "ask_user_question", "ketch_code", "ketch_crawl",
-    "ketch_docs", "ketch_scrape", "ketch_search", "mcp_list", "session_history",
+    "ketch_docs", "ketch_scrape", "ketch_search", "mcp_list", "review_spec", "session_history",
     "Agent", "SubagentWorkflow", "get_subagent_result", "steer_subagent",
     "get_goal", "create_goal", "propose_goal", "update_goal",
   ].sort());
