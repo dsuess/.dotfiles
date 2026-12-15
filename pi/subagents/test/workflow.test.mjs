@@ -13,51 +13,100 @@ const { registerAgents } = await jiti.import(`${upstream}agent-types.ts`);
 const agentDir = new URL('../../agent/', import.meta.url);
 const script = await readFile(new URL('workflows/approved-outcome.js', agentDir), 'utf8');
 const roles = ['outcome-implementer', 'outcome-reviewer', 'outcome-verifier'];
-const outcome = 'Change the fixture and prove that its test passes.';
+const repairer = 'outcome-repairer';
+const outcome = 'Change the fixture and prove that its test passes.\nProof: test -f fixture';
+const pass = { passed: true, findings: '', questions: [] };
+const met = (extra = {}) => ({ passed: true, findings: '', questions: [], scenarios: [{ scenario: 's', command: 'test -f fixture', observed: 'ok', met: true, ...extra }] });
 
+// responses: per role, a queue consumed in order.
 async function exercise(t, responses, { confirmation = true, hasUI = true, missingRole } = {}) {
   const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir.pathname;
   t.after(() => { if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = oldAgentDir; });
   const configs = loadCustomAgents('/nonexistent-test-project', true);
-  for (const role of roles) assert.ok(configs.has(role), role);
+  for (const role of [...roles, repairer]) assert.ok(configs.has(role), role);
   if (missingRole) configs.delete(missingRole);
   registerAgents(configs);
-  const calls = [];
+  const calls = [], prompts = [];
+  const queues = Object.fromEntries(Object.entries(responses).map(([k, v]) => [k, [...v]]));
+  const encode = r => ({ status: r === null ? 'error' : 'completed', toolUses: 0, result: typeof r === 'string' ? r : JSON.stringify(r), structuredJson: typeof r === 'object' && r !== null ? JSON.stringify(r) : undefined });
+  const records = new Map();
   const host = createWorkflowHost({
     pi: {}, ctx: { cwd: '/nonexistent-test-project', hasUI, modelRegistry: { getAvailable: () => [], getAll: () => [], find: () => undefined }, ui: { notify() {}, async confirm(_title, spec) {
       assert.equal(spec, outcome);
       calls.push('confirm');
       return confirmation;
     } } },
-    manager: { async spawnAndWait(_pi, _ctx, role, prompt) {
-      assert.equal(prompt, outcome);
-      const response = responses[calls.length - 1];
-      calls.push(role);
-      return { record: {
-        status: response === null ? 'error' : 'completed', toolUses: 0,
-        result: typeof response === 'string' ? response : JSON.stringify(response),
-      } };
-    } },
+    manager: {
+      async spawnAndWait(_pi, _ctx, role, prompt, _options, onSpawned) {
+        calls.push(role); prompts.push(prompt);
+        const id = `rec-${records.size}`; records.set(id, role);
+        const record = { id, ...encode(queues[role].shift()) };
+        records.set(id, { role, record });
+        onSpawned(id);
+        return { record };
+      },
+      getRecord: id => records.get(id)?.record,
+    },
   });
   const result = await runWorkflow({ script, args: { outcome }, host });
   assert.equal(result.status, 'completed', result.error);
-  return { result, calls };
+  return { result, calls, prompts };
 }
 
+const [I, R, V] = roles;
+
 test('the saved workflow confirms the exact outcome before spawning distinct roles', async t => {
-  const { result, calls } = await exercise(t, ['implemented', { passed: true, findings: '' }, { passed: true, evidence: 'fixture check' }]);
+  const { result, calls } = await exercise(t, { [I]: ['implemented'], [R]: [pass], [V]: [met()] });
   assert.equal(result.value.disposition, 'verified', result.failures.join('\n'));
-  assert.deepEqual(calls, ['confirm', ...roles]);
+  assert.deepEqual(calls, ['confirm', I, R, V]);
+});
+
+test('reviewer and verifier findings go back to the fresh repairer until verified', async t => {
+  const { result, calls, prompts } = await exercise(t, {
+    [I]: ['implemented'], [repairer]: ['fixed review', 'fixed proof'],
+    [R]: [{ ...pass, passed: false, findings: 'scope creep' }, pass, pass],
+    [V]: [{ ...met(), passed: false, findings: 'proof fails' }, met({ correctedFrom: 'test -f fixtur' })],
+  });
+  assert.equal(result.value.disposition, 'verified');
+  assert.equal(result.value.rounds, 3);
+  assert.deepEqual(calls, ['confirm', I, R, repairer, R, V, repairer, R, V]);
+  assert.match(prompts[2], /scope creep/);
+  assert.match(prompts[2], /implemented/);
+  assert.deepEqual(result.value.corrections, [{ original: 'test -f fixtur', corrected: 'test -f fixture' }]);
+});
+
+test('a repeated finding stops the loop as stalled', async t => {
+  const bad = { ...pass, passed: false, findings: 'Same  defect' };
+  const { result } = await exercise(t, { [I]: ['x'], [repairer]: ['y'], [R]: [bad, { ...bad, findings: 'same defect' }] });
+  assert.equal(result.value.disposition, 'stalled');
+});
+
+test('the round ceiling stops a loop whose findings keep changing', async t => {
+  const rounds = Array.from({ length: 10 }, (_, i) => ({ ...pass, passed: false, findings: `defect ${i}` }));
+  const { result } = await exercise(t, { [I]: ['x'], [repairer]: Array(9).fill('y'), [R]: rounds });
+  assert.equal(result.value.disposition, 'stalled');
+  assert.match(result.value.reason, /10 rounds/);
+});
+
+test('questions from any role end the run as needs-decision', async t => {
+  let run = await exercise(t, { [I]: ['done\nNEEDS-DECISION: keep the old flag?'] });
+  assert.deepEqual([run.result.value.disposition, run.result.value.questions], ['needs-decision', ['keep the old flag?']]);
+  run = await exercise(t, { [I]: ['x'], [R]: [pass], [V]: [{ ...met(), questions: ['which one?'] }] });
+  assert.deepEqual([run.result.value.disposition, run.result.value.questions], ['needs-decision', ['which one?']]);
+});
+
+test('a verifier pass without a met entry per Proof is not verified', async t => {
+  const { result } = await exercise(t, { [I]: ['x'], [R]: [pass], [V]: [{ passed: true, findings: '', questions: [], scenarios: [] }] });
+  assert.equal(result.value.disposition, 'unverified');
 });
 
 for (const [label, responses, options, disposition, calls] of [
-  ['approval declined', [], { confirmation: false }, 'incomplete', ['confirm']],
-  ['headless without approval', [], { hasUI: false }, 'incomplete', []],
-  ['required role unavailable', [], { missingRole: roles[0] }, 'incomplete', []],
-  ['implementer fails', [null], {}, 'incomplete', ['confirm', roles[0]]],
-  ['reviewer rejects', ['implemented', { passed: false, findings: 'defect' }], {}, 'needs-review', ['confirm', ...roles.slice(0, 2)]],
-  ['verifier fails', ['implemented', { passed: true, findings: '' }, null], {}, 'unverified', ['confirm', ...roles]],
+  ['approval declined', {}, { confirmation: false }, 'incomplete', ['confirm']],
+  ['headless without approval', {}, { hasUI: false }, 'incomplete', []],
+  ['required role unavailable', {}, { missingRole: roles[0] }, 'incomplete', []],
+  ['implementer fails', { [I]: [null] }, {}, 'incomplete', ['confirm', I]],
+  ['verifier fails', { [I]: ['x'], [R]: [pass], [V]: [null] }, {}, 'unverified', ['confirm', I, R, V]],
 ]) {
   test(label, async t => {
     const run = await exercise(t, responses, options);
