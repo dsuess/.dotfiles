@@ -328,6 +328,7 @@ test("spec review is inactive by default and callable after explicit activation 
   };
   const h = createHarness(t, { env });
   const old = process.env.PI_SRT_ROUTING_HOST_TOOLS; delete process.env.PI_SRT_ROUTING_HOST_TOOLS;
+  h.pi.exec = async (_command, args) => ({ stdout: args[0] === 'rev-parse' ? 'true\n' : `${"b".repeat(40)}\n`, stderr: '', code: 0, killed: false });
   try { registerSpecViewer(h.pi); } finally { if (old !== undefined) process.env.PI_SRT_ROUTING_HOST_TOOLS = old; }
   h.ctx.mode = "rpc";
   await h.emit("session_start", { reason: "startup" });

@@ -11,8 +11,24 @@ export default function (pi: ExtensionAPI) {
   let enabled = false;
   let accepted: string | undefined;
   let workflowId: string | undefined;
+  // Kept across needs-decision re-reviews so earlier candidate changes stay in the reviewed diff.
+  let baseline: string | undefined;
   let reviewing = false;
   let generation = 0;
+
+  // Snapshot the whole working tree, untracked files included, through a temporary
+  // index so no ref or the real index changes. The tree id scopes later review diffs.
+  const SNAPSHOT = 'D=$(mktemp -d) && { cp "$(git rev-parse --git-path index)" "$D/index" 2>/dev/null || true; } && GIT_INDEX_FILE="$D/index" git add -A && GIT_INDEX_FILE="$D/index" git write-tree; s=$?; rm -rf "$D"; exit $s';
+  const inGitRepo = async (cwd: string) => {
+    const r = await pi.exec('git', ['rev-parse', '--is-inside-work-tree'], { cwd, timeout: 10000 });
+    return r.code === 0 && r.stdout.trim() === 'true';
+  };
+  const snapshot = async (cwd: string) => {
+    const r = await pi.exec('sh', ['-c', SNAPSHOT], { cwd, timeout: 60000 });
+    const tree = r.stdout.trim();
+    if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) throw new Error(r.stderr.trim() || `git snapshot exited ${r.code}`);
+    return tree;
+  };
 
   const activate = (on: boolean) => {
     enabled = on;
@@ -53,9 +69,13 @@ export default function (pi: ExtensionAPI) {
         activate(false);
         return result('Spec rejected or cancelled; nothing was accepted. Do not start implementation.');
       }
+      try { baseline ??= await snapshot(ctx.cwd); } catch (error) {
+        activate(false);
+        return result(`Could not record the baseline; nothing was accepted: ${error instanceof Error ? error.message : String(error)}`);
+      }
       accepted = reviewed;
       activate(false);
-      return result(`The user accepted the spec. Call SubagentWorkflow now with scriptPath ${JSON.stringify(script())} and args.outcome set to the exact value of the JSON string below. Do not implement it yourself.\n\n${JSON.stringify(accepted)}\n\nWhen the workflow returns: if verified, report evidence and proof corrections; if needs-decision, batch its questions, amend the spec, and call review_spec again after it is reactivated; otherwise report what remains unverified. Proof corrections are suggestions, not agreed changes.`);
+      return result(`The user accepted the spec. Call SubagentWorkflow now with scriptPath ${JSON.stringify(script())}, args.baseline ${JSON.stringify(baseline)} and args.outcome set to the exact value of the JSON string below. Do not implement it yourself.\n\n${JSON.stringify(accepted)}\n\nWhen the workflow returns: if verified, report evidence and proof corrections, and show the user the returned diffstat and scope trace (each change and the spec item it serves); if needs-decision, batch its questions, amend the spec, and call review_spec again after it is reactivated; otherwise report what remains unverified. Proof corrections are suggestions, not agreed changes.`);
     },
   });
 
@@ -63,9 +83,11 @@ export default function (pi: ExtensionAPI) {
     description: 'Start spec-driven development',
     handler: async (args, ctx) => {
       if (!ctx.isIdle()) { ctx.ui.notify('Wait for the current operation to finish before starting /spec.', 'warning'); return; }
+      if (!await inGitRepo(ctx.cwd)) { ctx.ui.notify('/spec requires a git working tree: review is scoped to the diff since acceptance.', 'error'); return; }
       generation++;
       accepted = undefined;
       workflowId = undefined;
+      baseline = undefined;
       activate(true);
       pi.sendUserMessage(`Start spec-driven development for the request below, or use the current conversation if it is empty. Read and follow ~/.agents/skills/spec-driven-development/SKILL.md and use grill-with-docs for substantial spec interviews. Do not start implementation before the spec is accepted.\n\nRequest: ${args}`);
     },
@@ -82,8 +104,8 @@ export default function (pi: ExtensionAPI) {
     workflowId = undefined;
     accepted = undefined;
     if (event.status === 'completed' && event.result?.disposition === 'needs-decision') activate(true);
-    else activate(false);
+    else { baseline = undefined; activate(false); }
   });
-  pi.on('agent_settled', event => { if (event.aborted) { generation++; accepted = undefined; workflowId = undefined; activate(false); } });
-  pi.on('session_shutdown', () => { generation++; enabled = false; accepted = undefined; workflowId = undefined; });
+  pi.on('agent_settled', event => { if (event.aborted) { generation++; accepted = undefined; workflowId = undefined; baseline = undefined; activate(false); } });
+  pi.on('session_shutdown', () => { generation++; enabled = false; accepted = undefined; workflowId = undefined; baseline = undefined; });
 }

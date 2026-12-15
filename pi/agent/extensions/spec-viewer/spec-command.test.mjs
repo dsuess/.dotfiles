@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -9,7 +12,19 @@ const jiti = await createPiJiti(import.meta.url);
 const { default: register } = await jiti.import(new URL('./index.ts', import.meta.url).pathname);
 const { loadSkillsFromDir, formatSkillsForPrompt } = await jiti.import('@earendil-works/pi-coding-agent');
 
-function setup() {
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+function repo() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'spec-viewer-'));
+  git(dir, 'init', '-q'); writeFileSync(path.join(dir, 'tracked'), 'a\n'); git(dir, 'add', 'tracked');
+  git(dir, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+  return dir;
+}
+const exec = async (command, args, { cwd }) => {
+  const r = spawnSync(command, args, { cwd, encoding: 'utf8' });
+  return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', code: r.status ?? 1, killed: false };
+};
+
+function setup(cwd = repo()) {
   const commands = {}, tools = {}, handlers = {}, events = {}, sent = [];
   let active = ['read', 'bash'];
   register({
@@ -19,10 +34,12 @@ function setup() {
     events: { on(n, h) { events[n] = h; } },
     getActiveTools() { return active; }, setActiveTools(v) { active = v; },
     sendUserMessage(m) { sent.push(m); },
+    exec,
   });
-  const ctx = { cwd: '/tmp', mode: 'rpc', hasUI: true, isIdle: () => true, ui: { confirm: async () => true, notify() {} } };
+  const notes = [];
+  const ctx = { cwd, mode: 'rpc', hasUI: true, isIdle: () => true, ui: { confirm: async () => true, notify(m) { notes.push(m); } } };
   const call = (spec, signal) => tools.review_spec.execute('id', { spec }, signal, undefined, ctx);
-  return { commands, tools, handlers, events, sent, ctx, call, active: () => active };
+  return { commands, tools, handlers, events, sent, notes, ctx, call, active: () => active };
 }
 
 test('/spec enables the tool and starts the skill with optional request', async () => {
@@ -34,6 +51,35 @@ test('/spec enables the tool and starts the skill with optional request', async 
   assert.match(f.sent[0], /spec-driven-development\/SKILL\.md/);
   assert.match(f.sent[0], /add a feature/);
   assert.equal(f.commands['drive-with-spec'], undefined);
+});
+
+test('/spec outside a git working tree refuses before starting the skill', async () => {
+  const f = setup(mkdtempSync(path.join(os.tmpdir(), 'spec-nogit-')));
+  await f.commands.spec('add a feature', f.ctx);
+  assert.deepEqual(f.sent, []);
+  assert.ok(!f.active().includes('review_spec'));
+  assert.match(f.notes[0], /requires a git working tree/);
+});
+
+test('acceptance hands off a baseline tree of the whole working tree without touching the index or refs', async () => {
+  const f = setup(); const dir = f.ctx.cwd;
+  writeFileSync(path.join(dir, 'tracked'), 'dirty\n'); writeFileSync(path.join(dir, 'untracked'), 'new\n');
+  const before = [git(dir, 'status', '--porcelain'), git(dir, 'for-each-ref'), readFileSync(path.join(dir, '.git/index'))];
+  await f.commands.spec('', f.ctx);
+  const text = (await f.call('## Goal\nX')).content[0].text;
+  const baseline = /args\.baseline "([0-9a-f]{40,64})"/.exec(text)?.[1];
+  assert.ok(baseline, text);
+  assert.equal(git(dir, 'show', `${baseline}:tracked`), 'dirty');
+  assert.equal(git(dir, 'show', `${baseline}:untracked`), 'new');
+  assert.deepEqual([git(dir, 'status', '--porcelain'), git(dir, 'for-each-ref'), readFileSync(path.join(dir, '.git/index'))], before);
+  assert.match(text, /diffstat and scope trace/);
+  // A needs-decision re-review keeps the original baseline, so earlier candidate changes stay in the diff.
+  f.events['subagents:workflow_started']({ id: 'r', name: 'approved-outcome', args: { outcome: '## Goal\nX' } });
+  f.events['subagents:workflow_settled']({ id: 'r', status: 'completed', result: { disposition: 'needs-decision' } });
+  writeFileSync(path.join(dir, 'candidate'), 'change\n');
+  assert.ok((await f.call('## Goal\nY')).content[0].text.includes(`args.baseline "${baseline}"`));
+  await f.commands.spec('', f.ctx);
+  assert.ok(!(await f.call('## Goal\nZ')).content[0].text.includes(baseline));
 });
 
 test('acceptance returns the exact spec and deactivates; needs-decision reactivates only the matching run', async () => {

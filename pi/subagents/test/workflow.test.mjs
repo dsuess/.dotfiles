@@ -15,11 +15,13 @@ const script = await readFile(new URL('workflows/approved-outcome.js', agentDir)
 const roles = ['outcome-implementer', 'outcome-reviewer', 'outcome-verifier'];
 const repairer = 'outcome-repairer';
 const outcome = 'Change the fixture and prove that its test passes.\nProof: test -f fixture';
-const pass = { passed: true, findings: '', questions: [] };
+const baseline = 'a'.repeat(40);
+const trace = [{ file: 'fixture', change: 'create fixture', serves: 'Scenario 1' }];
+const pass = { passed: true, findings: '', questions: [], diffstat: ' fixture | 1 +', trace };
 const met = (extra = {}) => ({ passed: true, findings: '', questions: [], scenarios: [{ scenario: 's', command: 'test -f fixture', observed: 'ok', met: true, ...extra }] });
 
 // responses: per role, a queue consumed in order.
-async function exercise(t, responses, { hasUI = true, missingRole } = {}) {
+async function exercise(t, responses, { hasUI = true, missingRole, args = { outcome, baseline }, expectFailure = false } = {}) {
   const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir.pathname;
   t.after(() => { if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = oldAgentDir; });
@@ -47,7 +49,8 @@ async function exercise(t, responses, { hasUI = true, missingRole } = {}) {
       getRecord: id => records.get(id)?.record,
     },
   });
-  const result = await runWorkflow({ script, args: { outcome }, host });
+  const result = await runWorkflow({ script, args, host });
+  if (expectFailure) return { result, calls, prompts };
   assert.equal(result.status, 'completed', result.error);
   return { result, calls, prompts };
 }
@@ -59,6 +62,35 @@ test('the saved workflow passes the exact outcome to the implementer without ano
   assert.equal(result.value.disposition, 'verified', result.failures.join('\n'));
   assert.deepEqual(calls, [I, R, V]);
   assert.equal(prompts[0], outcome);
+  assert.ok(prompts[1].startsWith(outcome));
+  assert.ok(prompts[1].includes(`git diff --cached --stat ${baseline} && git diff --cached ${baseline}`), prompts[1]);
+  assert.match(prompts[1], /GIT_INDEX_FILE=.*git add -A/);
+  assert.deepEqual([result.value.trace, result.value.diffstat], [trace, pass.diffstat]);
+});
+
+test('the workflow refuses to start without an acceptance baseline', async t => {
+  for (const args of [{ outcome }, { outcome, baseline: 'HEAD' }]) {
+    const { result, calls } = await exercise(t, {}, { args, expectFailure: true });
+    assert.notEqual(result.status, 'completed');
+    assert.match(result.error, /baseline/);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('an untraced change fails a passing review and goes to the repairer for removal, without notes', async t => {
+  const stray = { ...pass, notes: 'should also handle legacy input', trace: [...trace, { file: 'util.js', change: 'add retry helper', serves: ' ' }] };
+  const { result, calls, prompts } = await exercise(t, { [I]: ['implemented'], [repairer]: ['removed helper'], [R]: [stray, pass], [V]: [met()] });
+  assert.equal(result.value.disposition, 'verified');
+  assert.deepEqual(calls, [I, R, repairer, R, V]);
+  assert.match(prompts[2], /scope: util\.js: add retry helper serves no approved .* Remove it\./);
+  assert.doesNotMatch(prompts[2], /legacy input/);
+});
+
+test('a non-empty diff without a scope trace is not verified', async t => {
+  const { result, calls } = await exercise(t, { [I]: ['implemented'], [R]: [{ ...pass, trace: [] }] });
+  assert.deepEqual(calls, [I, R]);
+  assert.equal(result.value.disposition, 'unverified');
+  assert.match(result.value.reason, /scope trace/);
 });
 
 test('reviewer and verifier findings go back to the fresh repairer until verified', async t => {
@@ -142,4 +174,13 @@ test('the launcher environment overrides role models, defaulting to the agent fi
   assert.equal(configs.get('outcome-verifier').model, defaults.get('outcome-verifier').model);
   assert.equal(configs.get('outcome-implementer').model, defaults.get('outcome-implementer').model);
   assert.ok(defaults.get('outcome-reviewer').model);
+});
+
+test('the reviewer can run the diff command but cannot edit', t => {
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir.pathname;
+  t.after(() => { if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = oldAgentDir; });
+  const tools = loadCustomAgents('/nonexistent-test-project', true).get('outcome-reviewer').builtinToolNames;
+  assert.ok(tools.includes('bash'), String(tools));
+  assert.ok(!tools.includes('edit') && !tools.includes('write'), String(tools));
 });
