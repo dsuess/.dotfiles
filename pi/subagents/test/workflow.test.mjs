@@ -75,6 +75,19 @@ test('reviewer and verifier findings go back to the fresh repairer until verifie
   assert.deepEqual(result.value.corrections, [{ original: 'test -f fixtur', corrected: 'test -f fixture' }]);
 });
 
+for (const [label, reviewer, verifier, expectedCalls] of [
+  ['review', { ...pass, passed: false }, undefined, [I, R]],
+  ['verification', pass, { ...met({ met: false, observed: 'same unrelated failure before the change' }), passed: false, findings: '  ', notes: 'An unrelated failure blocks this proof.' }, [I, R, V]],
+]) {
+  test(`failed ${label} without actionable findings does not invoke repair`, async t => {
+    const { result, calls } = await exercise(t, { [I]: ['implemented'], [R]: [reviewer], [V]: [verifier] });
+    assert.deepEqual(calls, expectedCalls);
+    assert.equal(result.value.disposition, 'unverified');
+    assert.match(result.value.reason, /no actionable findings/i);
+    if (verifier) assert.deepEqual(result.value.verification, verifier);
+  });
+}
+
 test('a repeated finding stops the loop as stalled', async t => {
   const bad = { ...pass, passed: false, findings: 'Same  defect' };
   const { result } = await exercise(t, { [I]: ['x'], [repairer]: ['y'], [R]: [bad, { ...bad, findings: 'same defect' }] });

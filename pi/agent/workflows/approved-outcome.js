@@ -12,12 +12,12 @@ const questionsOf = text => [...String(text ?? '').matchAll(/^NEEDS-DECISION:\s*
 const strings = { type: 'array', items: { type: 'string' } };
 const REVIEW = {
   type: 'object', additionalProperties: false, required: ['passed', 'findings', 'questions'],
-  properties: { passed: { type: 'boolean' }, findings: { type: 'string' }, questions: strings },
+  properties: { passed: { type: 'boolean' }, findings: { type: 'string' }, questions: strings, notes: { type: 'string' } },
 };
 const VERIFY = {
   type: 'object', additionalProperties: false, required: ['passed', 'scenarios', 'findings', 'questions'],
   properties: {
-    passed: { type: 'boolean' }, findings: { type: 'string' }, questions: strings,
+    passed: { type: 'boolean' }, findings: { type: 'string' }, questions: strings, notes: { type: 'string' },
     scenarios: { type: 'array', items: {
       type: 'object', additionalProperties: false, required: ['scenario', 'command', 'observed', 'met'],
       properties: {
@@ -47,6 +47,7 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
   if (review.questions.length) return needsDecision(review.questions, { implementation, review, round });
 
   let findings = '';
+  verification = undefined;
   if (!review.passed) findings = review.findings;
   else {
     phase('Verify');
@@ -61,6 +62,7 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
   }
 
   const signature = findings.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!signature) return { disposition: 'unverified', reason: 'Review or verification did not pass and reported no actionable findings', implementation, review, verification, corrections, round };
   if (seen.has(signature)) return { disposition: 'stalled', reason: 'The same finding came back', findings, implementation, review, verification, corrections, round };
   seen.add(signature);
   if (round === MAX_ROUNDS) break;
