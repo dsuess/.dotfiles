@@ -12,11 +12,6 @@ export function splitChildCapabilities(
   options?: { excluded?: Iterable<string> },
 ): ChildCapabilities;
 
-export function isInheritedPlanningMode(
-  guardActive?: boolean,
-  systemPrompt?: string,
-): boolean;
-
 export function childToolCliArgs(
   capabilities: ChildCapabilities,
   env?: { PI_SRT_ROUTING?: string; PI_SRT_ROUTING_SANDBOX?: string },

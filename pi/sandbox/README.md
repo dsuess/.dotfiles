@@ -384,7 +384,7 @@ Denied filesystem access does not trigger automatic once/session permission prom
 
 CAUTION: If you do not accept host-user access, keep sandboxing on. Core tools and user Bash can access host files, credentials, environment values, and Docker while sandboxing is off. Off mode grants no additional OS privileges.
 
-The explicit command authorizes the switch without another dialog. Successful switches emit no conversation notices or notification popups. Pi displays one persistent red `● sandbox: off — host access` indicator in the sandbox footer segment. At narrow widths, the footer preserves the off state before decorative content and the independent `[PLANNING]` marker.
+The explicit command authorizes the switch without another dialog. Successful switches emit no conversation notices or notification popups. Pi displays one persistent red `● sandbox: off — host access` indicator in the sandbox footer segment. At narrow widths, the footer preserves the off state before decorative content.
 
 Controller health remains separate from execution mode. Healthy or failed controller polling must not replace the red off indicator. When on, the indicator is green `● sandbox: on` only if the controller is healthy and execution is not blocked. Blocked or failed states show red `◌ sandbox: on — blocked` or `◌ sandbox: on — failed`. Starting, restarting, and stopped states use warning colors. Sidecar identifiers and detailed diagnostics remain in `/sandbox status`.
 

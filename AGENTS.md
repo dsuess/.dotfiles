@@ -10,10 +10,6 @@ Personal dotfiles managed with [GNU Stow](https://www.gnu.org/software/stow/). E
 
 **Never manually create symlinks or copy files into target directories.** All symlinks must be created through stow, invoked via `./install.sh config`. To deploy a new file: add it to the appropriate package directory, then run `./install.sh config`.
 
-## Plan Documents
-
-Always commit a plan document in the same commit as the changes that implement it.
-
 ## Correction lessons
 
 - Keep `graphite-pr-comments` independent of the generic autonomous development workflow; do not modify it as part of Pi spec/worker/reviewer instruction changes.

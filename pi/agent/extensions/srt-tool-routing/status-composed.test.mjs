@@ -206,7 +206,6 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
       assert.ok((lines.join("\n").match(/sandbox: off/g) ?? []).length <= 1);
     }
   }
-  assert.doesNotMatch(footer.render(200).join("\n"), /\[PLANNING\]/);
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(lifecycle.at(-1).health, "healthy");
   assert.equal(lifecycle.at(-1).mode, "off", "healthy polling cannot clear off");
@@ -225,7 +224,6 @@ test("real sandbox lifecycle producer drives the real custom statusbar consumer"
   controller.health = "healthy";
   await commands.get("sandbox").handler("on", ctx);
   assert.match(footer.render(200).join("\n"), /● sandbox: on/);
-  assert.doesNotMatch(footer.render(200).join("\n"), /\[PLANNING\]/);
   assert.deepEqual(messages, [], "mode changes do not enter the conversation");
 
   for (const handler of handlers.get("session_shutdown") ?? []) {
