@@ -12,7 +12,7 @@ import { buildSrtPolicy } from "./srt-policy.mjs";
 import { WorkspaceDockerSidecar } from "./docker-sidecar.mjs";
 import { materializeDockerClientEnvironment, resolveDockerClientTools } from "./docker-client-env.mjs";
 import { materializeTempCommand } from "./temp-command.mjs";
-import { resolveHostReadManifest, resolveUserToolRuntime } from "./host-configuration.mjs";
+import { prepareSandboxGitConfig, resolveHostReadManifest, resolveUserToolRuntime } from "./host-configuration.mjs";
 import { createFilesystemConfigurationService } from "./filesystem-configuration.mjs";
 import { ClientPolicies } from "./client-policy.mjs";
 import { StdioSessions } from "./stdio-sessions.mjs";
@@ -59,6 +59,7 @@ try {
     fs.copyFileSync(serenaConfiguration, path.join(generatedSerenaDirectory, "serena_config.yml"));
   }
 } catch (error) { if (error?.code !== "ENOENT") throw error; }
+prepareSandboxGitConfig(hostHome, generatedHome);
 const hostReadManifest = resolveHostReadManifest({ home: hostHome });
 const userToolRuntime = resolveUserToolRuntime({ home: hostHome });
 const dockerClient = materializeDockerClientEnvironment(generationRoot, resolveDockerClientTools());

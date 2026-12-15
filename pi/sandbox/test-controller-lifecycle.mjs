@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { loadFilesystemGrants } from "./filesystem-grants.mjs";
+import { loadFilesystemGrants, validateFilesystemConfiguration } from "./filesystem-grants.mjs";
 import { acquireControllerLease, beginControllerStartup, ControllerClient, stopStartedController } from "./client.mjs";
 
 async function acquire(startup, name) {
@@ -157,6 +157,36 @@ test("controller inherits its startup PATH, keeps Docker first, and confines use
   assert.match(output[7], /\/docker$/);
   assert.equal(output[8], "project: generated-copy");
   assert.match(output.slice(9).join("\n"), /^user-tool-readonlyuv-tool-readonly$/);
+});
+
+test("controller signs Git commits with an explicit SSH read grant", async (t) => {
+  const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-srt-signing-workspace-")));
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-srt-signing-home-")));
+  const saved = JSON.parse(fs.readFileSync(new URL("./config.json", import.meta.url), "utf8"));
+  for (const grant of [...saved.filesystem.readOnly, ...saved.filesystem.readWrite]) {
+    if (!grant.startsWith("~/")) continue;
+    const target = path.join(home, grant.slice(2));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    if (fs.existsSync(path.join(os.homedir(), grant.slice(2))) && fs.statSync(path.join(os.homedir(), grant.slice(2))).isFile()) fs.writeFileSync(target, "");
+    else fs.mkdirSync(target, { recursive: true });
+  }
+  const dir = path.join(home, ".ssh/git"), key = path.join(dir, "signing"); fs.mkdirSync(dir, { recursive: true });
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
+  fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n name = Sandbox Test\n email = test@example.invalid\n signingkey = ~/.ssh/git/signing\n[gpg]\n format = ssh\n[commit]\n gpgsign = true\n");
+  execFileSync("git", ["init", "-q", workspace]);
+  const previousHome = process.env.HOME; let startup;
+  try { process.env.HOME = home; startup = beginControllerStartup({ launchDirectory: workspace }); }
+  finally { process.env.HOME = previousHome; }
+  t.after(() => { stopStartedController(startup); fs.rmSync(workspace, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  const { client } = await acquire(startup, "signing"); t.after(() => client.release().catch(() => {}));
+  const original = (await client.status()).effectiveConfiguration;
+  const config = { ...original, config: { ...original.config, filesystem: { ...original.config.filesystem, readOnly: [...original.config.filesystem.readOnly, dir] } } };
+  config.grants = validateFilesystemConfiguration(config.config, { home, workspaceRoot: workspace, controllerRoot: startup.runtimeRoot });
+  const prepared = await client.preparePolicy(config); await client.activatePolicy(prepared, config);
+  let stderr = "";
+  const result = await client.exec(["git", "commit", "--allow-empty", "-m", "signed"], { cwd: workspace, onEvent: (stream, data) => { if (stream === "stderr") stderr += data; } });
+  assert.equal(result.exitCode, 0, stderr);
+  assert.match(execFileSync("git", ["cat-file", "-p", "HEAD"], { cwd: workspace, encoding: "utf8" }), /gpgsig -----BEGIN SSH SIGNATURE-----/);
 });
 
 test("controller cancels a process group on timeout", async (t) => {

@@ -59,7 +59,7 @@ test("workspace child directory and file aliases inherit workspace writes only t
 });
 
 test("workspace overlap never bypasses protected paths or saved-grant overlap checks", (t) => {
-  const f = fixture(t), secret = path.join(f.home, ".ssh"), secretChild = path.join(secret, "child");
+  const f = fixture(t), secret = path.join(f.home, ".kube"), secretChild = path.join(secret, "child");
   fs.mkdirSync(secretChild, { recursive: true });
   for (const [workspaceRoot, target] of [[f.home, secret], [secret, secret], [secret, secretChild]]) {
     assert.throws(() => validateFilesystemGrants([{ path: target, access: "ro" }], { ...f.options, workspaceRoot }), /credential|protected/);

@@ -74,6 +74,7 @@ test("fails closed for missing, malformed, overlapping, and unsafe grants", (t) 
   assert.throws(() => item.load(config([item.controller])), /controller/);
   assert.throws(() => item.load(config([path.join(item.home, ".ssh")])), /target does not exist|credential/);
   fs.mkdirSync(path.join(item.home, ".ssh"));
-  assert.throws(() => item.load(config([path.join(item.home, ".ssh")])), /credential/);
+  assert.equal(item.load(config([path.join(item.home, ".ssh")]))[0].access, "ro");
+  assert.throws(() => item.load(config([], [path.join(item.home, ".ssh")])), /credential/);
   assert.throws(() => item.load(config([path.join(item.root, "missing")])), /does not exist/);
 });

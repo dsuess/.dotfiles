@@ -1,4 +1,4 @@
-import { execFile as execFileCallback } from "node:child_process";
+import { execFile as execFileCallback, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
 import os from "node:os";
@@ -59,10 +59,37 @@ export function sanitizedFixedEnvironment(environment = process.env) {
   return safe;
 }
 
-/**
- * Resolve only controller-reviewed, non-secret host configuration. Every result
- * is a real canonical path; callers hand these exact paths to the SRT policy.
- */
+/** Project global Git config into the generated HOME without granting key access. */
+export function prepareSandboxGitConfig(home, generatedHome) {
+  const sources = [path.join(home, ".config/git/config"), path.join(home, ".gitconfig")].filter(realFile);
+  if (!sources.length) {
+    for (const name of [".gitconfig", ".gitconfig.local"]) fs.rmSync(path.join(generatedHome, name), { force: true });
+    return null;
+  }
+  const environment = { PATH: process.env.PATH ?? "", HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+  const result = spawnSync("git", ["config", "--global", "--includes", "--get", "user.signingkey"], { env: environment, encoding: "utf8", timeout: 5000 });
+  const key = result.status === 0 ? result.stdout.replace(/\n$/, "") : "";
+  const quote = (value) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
+  const lines = sources.map((source) => `[include]\n\tpath = ${quote(source)}\n`);
+  if (key.startsWith("~/")) lines.push(`[user]\n\tsigningkey = ${quote(path.join(home, key.slice(2)))}\n`);
+  const destination = path.join(generatedHome, ".gitconfig");
+  const write = (target, content) => {
+    const temporary = fs.mkdtempSync(path.join(generatedHome, ".gitconfig-"));
+    try {
+      const file = path.join(temporary, "config");
+      fs.writeFileSync(file, content, { mode: 0o600, flag: "wx" });
+      fs.renameSync(file, target);
+    } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+  };
+  write(destination, lines.join(""));
+  const local = path.join(home, ".gitconfig.local");
+  const localDestination = path.join(generatedHome, ".gitconfig.local");
+  if (realFile(local)) write(localDestination, `[include]\n\tpath = ${quote(local)}\n`);
+  else fs.rmSync(localDestination, { force: true });
+  return destination;
+}
+
+/** Resolve only controller-reviewed, non-secret host configuration. */
 export function resolveUserToolRuntime(options = {}) {
   const home = fs.realpathSync(options.home ?? os.homedir());
   const [bin, toolDir, pythonInstallDir] = USER_TOOL_ROOTS.map((item) => realDirectory(path.join(home, item)));
@@ -76,7 +103,7 @@ export function resolveHostReadManifest(options = {}) {
   const roots = new Set();
   for (const name of DEFAULT_SHELL_FILES) addFile(files, path.join(home, name), home);
   for (const candidate of [
-    path.join(home, ".gitconfig"), path.join(home, ".config/git/config"),
+    path.join(home, ".gitconfig"), path.join(home, ".gitconfig.local"), path.join(home, ".config/git/config"),
     path.join(home, ".config/git/ignore"), path.join(home, ".config/uv/uv.toml"),
     path.join(home, ".config/uv/config.toml"), path.join(home, ".ssh/config"), path.join(home, ".ssh/known_hosts"),
   ]) addFile(files, candidate, home);

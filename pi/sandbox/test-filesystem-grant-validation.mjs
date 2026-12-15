@@ -23,25 +23,38 @@ function checkBoth(item, grants, pattern) {
 
 test("saved and direct policy grants use the same credential/runtime exclusions", (t) => {
   const item = fixture(t);
-  for (const part of [".pi", ".codex", ".sbx", ".aws", ".azure", ".docker", ".gcp", ".kube", ".ssh", ".config/gcloud", ".config/azure", ".config/gh", ".local/bin", "Library/Application Support/com.docker.sandboxes"]) {
+  for (const part of [".pi", ".codex", ".sbx", ".aws", ".azure", ".docker", ".gcp", ".kube", ".config/gcloud", ".config/azure", ".config/gh", ".local/bin", "Library/Application Support/com.docker.sandboxes"]) {
     const dir = path.join(item.home, part); fs.mkdirSync(dir, { recursive: true });
     for (const access of ["ro", "rw"]) checkBoth(item, [{ path: dir, access }], /credential|protected/);
   }
   checkBoth(item, [{ path: path.join(item.home, ".config"), access: "ro" }], /credential|protected/);
+  fs.mkdirSync(path.join(item.home, ".ssh"));
   const alias = path.join(item.root, "credential-alias"); fs.symlinkSync(path.join(item.home, ".ssh"), alias);
   checkBoth(item, [{ path: alias, access: "rw" }], /credential|protected/);
 });
 
-test("canonical targets of protected symlinks remain ungrantable outside home", (t) => {
+test("canonical protected symlinks preserve SSH read-only and runtime restrictions",  (t) => {
   const item = fixture(t), secret = path.join(item.root, "credentials"), ordinary = path.join(item.root, "ordinary");
   fs.mkdirSync(secret); fs.mkdirSync(ordinary);
   fs.symlinkSync(secret, path.join(item.home, ".ssh"));
   fs.symlinkSync(secret, path.join(ordinary, "alias"));
-  checkBoth(item, [{ path: secret, access: "ro" }], /credential|protected/);
+  assert.equal(validateFilesystemGrants([{ path: secret, access: "ro" }], item.options)[0].canonicalPath, fs.realpathSync(secret));
   checkBoth(item, [{ path: path.join(ordinary, "alias"), access: "rw" }], /credential|protected/);
   const runtime = path.join(item.root, "runtime"); fs.mkdirSync(runtime);
   fs.mkdirSync(path.join(item.home, ".pi")); fs.symlinkSync(runtime, path.join(item.home, ".pi", "agent"));
   checkBoth(item, [{ path: runtime, access: "rw" }], /credential|protected/);
+});
+
+test("SSH grants permit reads only, including aliases and descendants", (t) => {
+  const item = fixture(t), ssh = path.join(item.home, ".ssh"), dir = path.join(ssh, "git"), key = path.join(dir, "signing"), alias = path.join(item.root, "alias");
+  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(key, "synthetic"); fs.symlinkSync(dir, alias);
+  for (const target of [ssh, dir, key, alias]) {
+    const grants = validateFilesystemGrants([{ path: target, access: "ro" }], item.options);
+    const policy = buildSrtPolicy({ ...item.options, grants });
+    assert(policy.filesystem.allowRead.includes(fs.realpathSync(target)));
+    assert(!policy.filesystem.allowWrite.includes(fs.realpathSync(target)));
+    checkBoth(item, [{ path: target, access: "rw" }], /credential|protected/);
+  }
 });
 
 test("workspace aliases are allowed while controller aliases and home ancestors are excluded", (t) => {
@@ -100,7 +113,7 @@ test("workspace matches preserve derived writes and all safety exclusions", (t) 
     assert.equal(direct.generation, buildSrtPolicy(item.options).generation);
   }
   const secret = path.join(item.home, ".ssh"); fs.mkdirSync(secret);
-  checkBoth({ ...item, options: { ...item.options, workspaceRoot: secret } }, [{ path: secret, access: "rw" }, { path: secret, access: "ro" }], /credential|protected/);
+  checkBoth({ ...item, options: { ...item.options, workspaceRoot: secret } }, [{ path: secret, access: "rw" }], /credential|protected/);
   // A protected lexical alias stays forbidden even when its target is the workspace.
   fs.symlinkSync(item.options.workspaceRoot, path.join(item.home, ".aws"));
   checkBoth(item, [{ path: item.options.workspaceRoot, access: "ro" }, { path: path.join(item.home, ".aws"), access: "rw" }], /credential|protected/);
@@ -154,7 +167,8 @@ test("file grants compose exact aliases and reject overlaps, protected paths, an
   const workspaceFile = path.join(item.options.workspaceRoot, "file"); fs.writeFileSync(workspaceFile, "x");
   assert.equal(validateFilesystemGrants([{ path: workspaceFile, access: "ro" }], item.options)[0].targetType, "file");
   const secret = path.join(item.home, ".ssh", "key"); fs.mkdirSync(path.dirname(secret)); fs.writeFileSync(secret, "synthetic");
-  checkBoth(item, [{ path: secret, access: "ro" }], /credential|protected/);
+  assert.equal(validateFilesystemGrants([{ path: secret, access: "ro" }], item.options)[0].targetType, "file");
+  checkBoth(item, [{ path: secret, access: "rw" }], /credential|protected/);
   for (const character of ["*", "?", "[", "]"]) {
     const patterned = path.join(item.shared, `file${character}`), patternedAlias = path.join(item.root, `alias-${character}`);
     fs.writeFileSync(patterned, "x"); fs.symlinkSync(file, patternedAlias);

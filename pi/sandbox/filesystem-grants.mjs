@@ -58,11 +58,12 @@ export function filesystemGrantContext(options = {}) {
   return { home, homes, workspaceRoot, controllerRoot, protectedRoots,
     controllerRoots: [...new Set([path.resolve(options.controllerRoot ?? options.runtimeRoot), controllerRoot])] };
 }
-function assertSafe(pathname, context) {
+function assertSafe(pathname, context, access) {
   if (pathname === path.parse(pathname).root || context.homes.some((root) => within(root, pathname))) throw new Error("filesystem grant overlaps protected home root; choose a narrower file or directory");
   if (context.controllerRoots.some((root) => overlaps(pathname, root))) throw new Error("filesystem grant overlaps controller state");
   for (const root of context.protectedRoots) {
     if (!overlaps(pathname, root.path)) continue;
+    if (root.part === ".ssh" && access === "ro" && within(pathname, root.path)) continue;
     if (root.part === ".local") throw new Error("filesystem grant overlaps user-tool credential root");
     throw new Error("filesystem grant overlaps credential root or protected runtime root");
   }
@@ -85,8 +86,8 @@ export function resolveFilesystemGrant(value, access, options = {}) {
   if (!targetType) throw new Error("filesystem grant target must be a regular file or directory");
   if (canonicalPath.length > MAX_PATH_LENGTH) throw new Error("filesystem grant canonical path is too long");
   if (/[*?\[\]]/.test(canonicalPath)) throw new Error("filesystem grant canonical path cannot contain SRT pattern characters (* ? [ ])");
-  assertSafe(lexicalPath, context);
-  assertSafe(canonicalPath, context);
+  assertSafe(lexicalPath, context, access);
+  assertSafe(canonicalPath, context, access);
   return Object.freeze({ path: lexicalPath, canonicalPath, access, targetType });
 }
 

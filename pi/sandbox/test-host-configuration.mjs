@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+const requireGit = (args, options = {}) => execFileSync("git", args, { encoding: "utf8", ...options });
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { discoverGitConfigOrigins, findCanonicalExecutable, resolveGitHubToken, resolveHostReadManifest, resolveUserToolRuntime, sanitizedFixedEnvironment, validateAdditionalHostPath } from "./host-configuration.mjs";
+import { prepareSandboxGitConfig, discoverGitConfigOrigins, findCanonicalExecutable, resolveGitHubToken, resolveHostReadManifest, resolveUserToolRuntime, sanitizedFixedEnvironment, validateAdditionalHostPath } from "./host-configuration.mjs";
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-host-config-"))), home = path.join(root, "home"), tools = path.join(root, "tools"), workspace = path.join(root, "workspace");
@@ -22,6 +24,26 @@ test("exposes reviewed configuration but not GH credential storage or private ke
   assert.throws(() => validateAdditionalHostPath(item.home, "ro", { home: item.home, workspaceRoot: item.workspace }), /overlaps|non-grantable/);
   assert.throws(() => validateAdditionalHostPath(path.join(item.home, ".local/share/uv/credentials"), "ro", { home: item.home, workspaceRoot: item.workspace }), /non-grantable/);
 });
+test("generated Git configuration preserves global settings and expands home-relative signing keys", (t) => {
+  const { home } = fixture(t), generated = path.join(home, "generated"); fs.mkdirSync(generated);
+  fs.writeFileSync(path.join(home, ".gitconfig"), "[user]\n name = Test User\n signingkey = ~/.ssh/git/key\n[gpg]\n format = ssh\n[commit]\n gpgsign = true\n[include]\n path = ~/.gitconfig.local\n");
+  fs.writeFileSync(path.join(home, ".gitconfig.local"), "[user]\n email = local@example.invalid\n");
+  prepareSandboxGitConfig(home, generated);
+  const read = (name, cwd = generated) => requireGit(["config", "--get", name], { cwd, env: { PATH: process.env.PATH, HOME: generated } }).trim();
+  assert.equal(read("user.name"), "Test User");
+  assert.equal(read("user.signingkey"), path.join(home, ".ssh/git/key"));
+  assert.equal(read("commit.gpgsign"), "true");
+  assert.equal(read("user.email"), "local@example.invalid");
+  requireGit(["init", "-q", generated]);
+  requireGit(["config", "user.signingkey", "/repository/key"], { cwd: generated });
+  assert.equal(read("user.signingkey"), "/repository/key");
+  const victim = path.join(home, "victim"); fs.writeFileSync(victim, "unchanged");
+  fs.unlinkSync(path.join(generated, ".gitconfig")); fs.symlinkSync(victim, path.join(generated, ".gitconfig"));
+  prepareSandboxGitConfig(home, generated);
+  assert.equal(fs.readFileSync(victim, "utf8"), "unchanged");
+  assert(fs.lstatSync(path.join(generated, ".gitconfig")).isFile());
+});
+
 test("uses one fixed host gh call and never applies token masking", async () => {
   const token = "github_pat_abcdefghijklmnopqrstuvwxyz0123456789"; let seen;
   assert.equal(await resolveGitHubToken({ ghPath: "/reviewed/gh", environment: { PATH: "/reviewed", HOME: "/home/test", GH_TOKEN: "secret", SSH_AUTH_SOCK: "/agent" }, execFile: async (_file, args, options) => { seen = { args, options }; return { stdout: `${token}\n` }; } }), token);

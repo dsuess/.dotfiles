@@ -4,7 +4,10 @@
     "readOnly": [
       "~/.agents",
       "~/.phab-helper.json",
-      "/Users/dsuess/.cache/polez-bin/"
+      "~/.arcrc",
+      "/Users/dsuess/.cache/polez-bin/",
+      "~/.gitconfig",
+      "~/.ssh/git"
     ],
     "readWrite": [
       "~/src"
