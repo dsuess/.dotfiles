@@ -7,26 +7,22 @@
 - Investigate development requests, then iterate with the user on the intended
   behavior before changing code. Direct questions and read-only research need no
   such agreement.
-- Decide from the user's request whether to use `spec-driven-development`.
-  Load the skill proactively for substantial code changes, such as changes
-  with broad impact or consequential behavior or compatibility choices. Do not
-  wait for `/drive-with-spec`. A large mechanical diff alone does not qualify;
-  skip the formal workflow for explanations, investigations, and routine fixes
-  with an established outcome. Get explicit spec acceptance before starting
-  the spec runner.
+- Start the formal `spec-driven-development` workflow only when the user invokes
+  `/spec`. Ordinary requests do not start it automatically. Get explicit spec
+  acceptance before starting the spec runner.
 - Recommend `/goal <objective>` once the task is clear and has a verifiable
   finish condition. Include the concrete check or evidence that would prove
   completion. If the outcome or proof is still unclear, clarify it first. An
   ordinary task request is not permission to create a persistent goal; activate
   one only through the user's explicit opt-in.
 - These decisions are independent: a clear task can use `/goal` without a
-  formal spec, and a goal never replaces spec acceptance for a substantial
-  change. Do not require a goal to run an accepted spec.
-- Grill the specification: observable success, concrete examples and counterexamples,
-  edge cases, non-goals, compatibility, constraints, and executable testing strategy.
-  Resolve repository facts yourself. Batch only unresolved user-owned decisions.
-  Use `grill-with-docs` for substantial spec interviews. Stop grilling once
-  remaining choices are implementation details.
+  formal spec, and a goal never replaces spec acceptance when `/spec` is used.
+  Do not require a goal to run an accepted spec.
+- When using `/spec`, grill the specification: observable success, concrete
+  examples and counterexamples, edge cases, non-goals, compatibility, constraints,
+  and executable testing strategy. Resolve repository facts yourself. Batch only
+  unresolved user-owned decisions. Use `grill-with-docs` for substantial spec
+  interviews. Stop grilling once remaining choices are implementation details.
 - Local verified commits are allowed; preserve unrelated staged/unstaged work.
   Pushes, deployment and destructive operations need separate authorization.
 - Report achieved outcomes, evidence and remaining risks at a high level.
@@ -116,8 +112,8 @@
 ### 6. Fix Bugs Autonomously
 
 - For bug reports, investigate and reproduce autonomously, agree the intended
-  behavior in the spec, then let workers fix it without asking the user for
-  step-by-step debugging instructions.
+  behavior with the user, then fix it without asking for step-by-step debugging
+  instructions. Use the formal spec workflow only when the user invokes `/spec`.
 - Use logs, errors, failing tests, and code evidence to drive the fix, following
   the verification requirements above.
 

@@ -10,7 +10,7 @@ const pi = await jiti.import('@earendil-works/pi-coding-agent');
 pi.initTheme('dark');
 const ext = new URL('./', import.meta.url).pathname;
 const { createView, diagramErrors } = await jiti.import(path.join(ext, 'viewer.ts'));
-const { default: register, handoff } = await jiti.import(path.join(ext, 'index.ts'));
+const { default: register } = await jiti.import(path.join(ext, 'index.ts'));
 const strip = s => s.replace(/\x1b\[[0-9;]*m/g, '');
 const spec = (diagram = 'flowchart LR\n  A[Draft] --> B{Valid?}\n  B -->|yes| C[Viewer]') => `## Goal\nShow specs.\n\n\`\`\`mermaid\n${diagram}\n\`\`\`\n\n## Scenarios\n1. Given x, When y, Then z.`;
 const keys = { matches: (data, key) => ({ 'tui.select.confirm': '\r', 'tui.select.cancel': '\x1b', 'app.editor.external': '\x07', 'tui.select.down': 'j', 'tui.select.up': 'k', 'tui.select.pageUp': 'U', 'tui.select.pageDown': 'D' })[key] === data };
@@ -60,77 +60,4 @@ test('an invalid or too-wide diagram blocks acceptance and shows the error', () 
   }
   assert.deepEqual(diagramErrors(spec('stateDiagram-v2\n  [*] --> Draft\n  Draft --> Accepted : agree\n  state "Running run" as R\n  Accepted --> R'), 98), []);
   assert.match(diagramErrors(spec('stateDiagram-v2\n  A --> B\n  note right of A : x'), 98).join(), /notes are not rendered/);
-});
-
-test('a draft with a broken diagram goes back to the model twice, then is reported, without opening the viewer', async () => {
-  const handlers = {}, sent = [], messages = [];
-  const keys = ['PI_SRT_ROUTING', 'PI_SUBAGENT_CHILD']; const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
-  process.env.PI_SRT_ROUTING = '1'; delete process.env.PI_SUBAGENT_CHILD;
-  try {
-    register({ on(name, h) { handlers[name] = h; }, registerCommand() {}, sendUserMessage(m) { sent.push(m); }, sendMessage(m) { messages.push(m); } });
-  } finally { for (const k of keys) { if (previous[k] === undefined) delete process.env[k]; else process.env[k] = previous[k]; } }
-  const ctx = { mode: 'tui', hasUI: true, hasPendingMessages: () => false, ui: { custom: () => assert.fail('viewer opened'), confirm: () => assert.fail('confirm opened') } };
-  const draft = async () => {
-    handlers.agent_start();
-    handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '````pi-outcome-spec\n' + spec('flowchart LR\n  A[Draft] --> B[Next') + '\n````' }] } });
-    await handlers.agent_settled({ aborted: false }, ctx);
-  };
-  handlers.input({ source: 'interactive' });
-  await draft(); await draft();
-  assert.equal(sent.length, 2); assert.match(sent[0], /Diagram 1 line "A\[Draft\] --> B\[Next" is not valid/);
-  await draft();
-  assert.equal(sent.length, 2); assert.equal(messages.length, 1); assert.match(messages[0].content, /not shown/);
-});
-
-function setup(extra = {}) {
-  const handlers = {}, messages = [], sent = [];
-  const previous = process.env.PI_SUBAGENT_CHILD; delete process.env.PI_SUBAGENT_CHILD;
-  try { register({ on(name, h) { handlers[name] = h; }, registerCommand(n, c) { handlers['cmd:' + n] = c.handler; }, sendUserMessage(m) { sent.push(m); }, sendMessage(m) { messages.push(m); } }); }
-  finally { if (previous !== undefined) process.env.PI_SUBAGENT_CHILD = previous; }
-  const ctx = { mode: 'rpc', hasUI: true, hasPendingMessages: () => false, ui: { confirm: async () => true, editor: async () => '' }, ...extra };
-  async function finish(parts, aborted = false) {
-    handlers.agent_start();
-    handlers.message_end({ message: { role: 'assistant', stopReason: 'stop', content: parts.map(text => ({ type: 'text', text })) } });
-    await handlers.agent_settled({ aborted }, ctx);
-  }
-  return { handlers, messages, sent, ctx, finish };
-}
-
-test('an accepted draft is handed to the parent to run the saved workflow with the exact spec', async () => {
-  const { sent, finish, messages } = setup();
-  const draft = '````pi-outcome-spec\r\n' + spec() + '\r\n````';
-  await finish([`Here is the draft.\n\n${draft}`]);
-  assert.equal(sent.length, 1); assert.equal(messages.length, 0);
-  assert.match(sent[0], /SubagentWorkflow/); assert.match(sent[0], /workflows\/approved-outcome\.js/);
-  assert.ok(sent[0].includes(spec()));
-  assert.equal(handoff('x', '/a').includes('/a/workflows/approved-outcome.js'), true);
-});
-
-test('a rejected draft starts nothing', async () => {
-  const { sent, messages, finish } = setup({ ui: { confirm: async () => false } });
-  await finish(['```pi-outcome-spec\nGoal\n```']);
-  assert.equal(sent.length, 0); assert.match(messages[0].content, /not accepted/);
-});
-
-test('a final draft can span text parts; malformed and quoted drafts do not open review', async () => {
-  const { sent, messages, finish, ctx } = setup();
-  const draft = '````pi-outcome-spec\r\n' + spec() + '\r\n````';
-  await finish(['Here is the draft.', draft]);
-  assert.equal(sent.length, 1);
-  for (const text of ['```pi-outcome-spec\nGoal', '```pi-outcome-spec\nGoal\n````', `${draft}\n${draft}`, `${draft}\nMore prose.`]) {
-    messages.length = 0; await finish([text]);
-    assert.match(messages[0].content, /Spec draft not shown.*\/drive-with-spec/s);
-  }
-  messages.length = 0; sent.length = 0;
-  await finish(['`````markdown\n' + draft + '\n`````']); await finish([draft], true);
-  assert.equal(sent.length + messages.length, 0);
-  ctx.hasPendingMessages = () => true;
-  await finish([draft]);
-  assert.match(messages[0].content, /Spec draft not shown:.*queued message.*\/drive-with-spec/);
-});
-
-test('/drive-with-spec reviews a pasted spec', async () => {
-  const { handlers, sent, ctx } = setup();
-  await handlers['cmd:drive-with-spec']('## Goal\nx', ctx);
-  assert.equal(sent.length, 1); assert.match(sent[0], /## Goal\nx/);
 });

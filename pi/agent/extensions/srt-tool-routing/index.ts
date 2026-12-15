@@ -385,10 +385,13 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
       if (fatalError && mode.snapshot().mode !== "off") return Promise.reject(new Error(fatalError));
       if (readiness) return readiness;
       lastContext = ctx;
+      const specReviewRequested = pi.getActiveTools().includes("review_spec");
       permittedNames = new Set();
       pi.setActiveTools([]);
       const requested = parseRequestedBuiltins(env.PI_SRT_ROUTING_BUILTIN_TOOLS);
       const requestedHostTools = parseRequestedHostTools(env.PI_SRT_ROUTING_HOST_TOOLS, [...manifest.keys(), "mcp_connect"]);
+      // review_spec is admitted for the root, but activated only by /spec.
+      const initiallyActive = (names: Set<string>) => [...names].filter(name => name !== "review_spec" || specReviewRequested || pi.getActiveTools().includes(name));
 
       const inherited = env.PI_SRT_ROUTING_LEASE !== undefined;
       // Only a replacement runtime in this same host process can adopt the
@@ -413,7 +416,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
               return Promise.reject(new Error(reason));
             }
             permittedNames = new Set([...requested, ...requestedHostTools.filter((name) => inventory.allowedNames.has(name))]);
-            pi.setActiveTools([...permittedNames]);
+            pi.setActiveTools(initiallyActive(permittedNames));
             enforceInventory(ctx, inventory);
           }
           traceStartup("routing_connection_audit_start");
@@ -495,7 +498,7 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
             throw new Error(reason);
           }
           permittedNames = new Set([...requested, ...requestedHostTools.filter((name) => result.allowedNames.has(name))]);
-          pi.setActiveTools([...permittedNames]);
+          pi.setActiveTools(initiallyActive(permittedNames));
           enforceInventory(ctx, result);
           if (!inherited) {
             env.PI_SRT_ROUTING_SOCKET = connected.manifest.socketPath;

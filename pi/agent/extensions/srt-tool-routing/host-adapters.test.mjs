@@ -125,6 +125,15 @@ test("MCP inventory is a host adapter, but server tools require separate admissi
   assert.deepEqual(child.rejected, ["mcp__serena__execute"]);
 });
 
+test("spec review is an optional root host adapter, never a child capability", () => {
+  const manifest = createHostAdapterManifest();
+  assert.match(manifest.get("review_spec").hostEffects.join(" "), /interactive spec review/);
+  const capabilities = splitChildCapabilities(["read", "review_spec"]);
+  assert.deepEqual(capabilities.builtins, ["read"]);
+  assert.deepEqual(capabilities.rejected, ["review_spec"]);
+  assert.deepEqual(verifyToolInventory(replacementTools(), { extensionPath: EXTENSION_PATH, agentDir: AGENT_DIR }).replacementErrors, []);
+});
+
 test("session history is optional host retrieval and an isolated child capability", () => {
   const manifest = createHostAdapterManifest();
   assert.match(manifest.get("session_history").hostEffects.join(" "), /current-branch/);

@@ -26,7 +26,7 @@ const deterministic = [
   ["pi-subagents routing patch", "node", ["agent/extensions/pi-subagents/patch.mjs"]],
   ["pi-subagents migration", "node", ["--test", "subagents/test/herdr.test.mjs", "subagents/test/workflow.test.mjs", "subagents/test/routing-smoke.test.mjs"]],
   ["spec viewer dependencies", "npm", ["ci", "--ignore-scripts"], path.join(root, "agent/extensions/spec-viewer")],
-  ["spec viewer", "node", ["--test", "agent/extensions/spec-viewer/viewer.test.mjs"]],
+  ["spec viewer", "node", ["--test", "agent/extensions/spec-viewer/viewer.test.mjs", "agent/extensions/spec-viewer/spec-command.test.mjs"]],
   ["Herdr Shift+Enter", "node", ["--test", "agent/extensions/herdr-shift-enter/input.test.mjs"]],
   ["session archives", "node", ["--test", "agent/extensions/session-archive/archive.test.mjs", "agent/extensions/session-archive/adversarial.test.mjs", "agent/extensions/session-archive/compact.test.mjs", "agent/extensions/session-archive/runtime.test.mjs"]],
   ["MCP configuration inventory", "node", ["--test", "agent/extensions/mcp-inventory/inventory.test.mjs"]],

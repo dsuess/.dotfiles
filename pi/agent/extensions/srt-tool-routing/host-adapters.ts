@@ -39,6 +39,7 @@ export const HOST_ADAPTER_NAMES = Object.freeze([
   "ketch_docs",
   "ketch_crawl",
   "ask_user_question",
+  "review_spec",
   "mcp_list",
   "session_history",
   "get_goal",
@@ -108,6 +109,10 @@ export function createHostAdapterManifest(): ReadonlyMap<string, AdapterSpec> {
   specs.push({
     name: "ask_user_question",
     hostEffects: Object.freeze(["structured user interaction", "optional persisted discussion child Pi process"]),
+  });
+  specs.push({
+    name: "review_spec",
+    hostEffects: Object.freeze(["interactive spec review and optional external editor"]),
   });
 
   specs.push(

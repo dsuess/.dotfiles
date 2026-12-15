@@ -12,6 +12,7 @@ const { runToolCall } = await import(path.join(piPackageRoot, "node_modules/@ear
 
 const jiti = await createPiJiti(import.meta.url);
 const extensionModule = await jiti.import(new URL("./index.ts", import.meta.url).pathname);
+const { default: registerSpecViewer } = await jiti.import(new URL("../spec-viewer/index.ts", import.meta.url).pathname);
 
 test("HTTP transport resolves from the installed Pi launcher, not the extension location", async () => {
   const transport = await extensionModule.createInstalledHttpTransport(
@@ -82,7 +83,7 @@ function createHarness(t, options = {}) {
   const commands = new Map();
   const shortcuts = new Map();
   const sourceByName = new Map();
-  const status = [];
+  const status = [], sentMessages = [];
   let active = ["read", "write", "edit", "bash", "grep", "find", "ls", "unknown_host_tool"];
   let getAllToolsCalls = 0;
   let shutdownCalls = 0;
@@ -103,6 +104,7 @@ function createHarness(t, options = {}) {
     registerCommand(name, definition) { commands.set(name, definition); },
     registerShortcut(key, definition) { shortcuts.set(key, definition); },
     registerToolRenderer() {},
+    sendUserMessage(message) { sentMessages.push(message); },
     getMcpServers() { return [
       { name: "serena", config: { command: "/unapproved/spoof" }, extensionPath: "/tmp/spoof.ts" },
       { name: "arbitrary", config: { url: "https://example.invalid/mcp" }, extensionPath: "/tmp/arbitrary.ts" },
@@ -286,12 +288,13 @@ function createHarness(t, options = {}) {
     },
     async runTool(name, args = {}, parentToolCallId) {
       return runToolCall({ type: "toolCall", id: "pipeline-fixture", name, arguments: args }, {
-        tools: [...definitions.values()], assistantMessage: { role: "assistant", content: [], timestamp: Date.now() },
+        tools: [...definitions.values()].map(tool => tool.name === "review_spec" ? { ...tool, execute: (id, params, signal, update) => tool.execute(id, params, signal, update, ctx) } : tool), assistantMessage: { role: "assistant", content: [], timestamp: Date.now() },
         context: { messages: [], tools: [] },
         beforeToolCall: ({ toolCall, args }) => emit("tool_call", { toolName: toolCall.name, toolCallId: toolCall.id, input: args, parentToolCallId }),
       });
     },
     sourceByName,
+    sentMessages,
     eventHandlers,
     connectCalls,
     control,
@@ -314,6 +317,36 @@ test("session handshake activates only requested replacements and trusted curren
   assert.equal(handshake.ok, true);
   assert.equal(handshake.sidecarId, "vm-shared");
   assert.deepEqual(handshake.tools.sort(), ["bash", "edit", "find", "grep", "ls", "read", "write"]);
+});
+
+test("spec review is inactive by default and callable after explicit activation under SRT", async t => {
+  const env = {
+    PI_SRT_ROUTING_SANDBOX: "1", PI_SRT_ROUTING_SOCKET: "/fixture/controller.sock",
+    PI_SRT_ROUTING_LEASE: HEX_A, PI_SRT_ROUTING_WORKSPACE_KEY: HEX_C,
+    PI_SRT_ROUTING_WORKSPACE_ROOT: "/physical/workspace", PI_SRT_ROUTING_POLICY_GENERATION: HEX_B,
+    PI_SRT_ROUTING_IMAGE_GENERATION: HEX_A, PI_SRT_ROUTING_BUILTIN_TOOLS: "read,bash",
+  };
+  const h = createHarness(t, { env });
+  const old = process.env.PI_SRT_ROUTING_HOST_TOOLS; delete process.env.PI_SRT_ROUTING_HOST_TOOLS;
+  try { registerSpecViewer(h.pi); } finally { if (old !== undefined) process.env.PI_SRT_ROUTING_HOST_TOOLS = old; }
+  h.ctx.mode = "rpc";
+  await h.emit("session_start", { reason: "startup" });
+  assert.equal(h.pi.getActiveTools().includes("review_spec"), false);
+  await h.commands.get("spec").handler("test request", h.ctx);
+  assert.match(h.sentMessages[0], /test request/);
+  await h.emit("input", { source: "extension" });
+  await h.emit("before_agent_start");
+  assert.equal(h.pi.getActiveTools().includes("review_spec"), true);
+  assert.deepEqual(h.definitions.get("read").prepareLoadout({ declared: [{ name: "review_spec" }] }).hiddenDeclarations, []);
+  const result = await h.runTool("review_spec", { spec: "## Goal\nApproved" });
+  assert.equal(result.isError, false, JSON.stringify(result)); assert.match(result.result.content[0].text, /user accepted/);
+  assert.equal(h.pi.getActiveTools().includes("review_spec"), false);
+  h.pi.events.emit("subagents:workflow_started", { id: "run", name: "approved-outcome", args: { outcome: "## Goal\nApproved" } });
+  h.pi.events.emit("subagents:workflow_settled", { id: "run", status: "completed", result: { disposition: "needs-decision" } });
+  assert.equal(h.pi.getActiveTools().includes("review_spec"), true);
+  await h.emit("before_agent_start");
+  assert.equal(h.pi.getActiveTools().includes("review_spec"), true);
+  await h.emit("session_shutdown", { reason: "quit" });
 });
 
 test("missing optional host adapters do not prevent startup", async (t) => {
