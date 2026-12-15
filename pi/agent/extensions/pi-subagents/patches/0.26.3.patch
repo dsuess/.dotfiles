@@ -101,17 +101,12 @@
      const result = await pi.exec(GATE_SHELL[0], [GATE_SHELL[1], command], {
        cwd,
        timeout: deps.gateTimeoutMs ?? DEFAULT_GATE_TIMEOUT_MS,
-@@ -291,6 +294,14 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
+@@ -291,6 +294,9 @@ export function createWorkflowHost(deps: WorkflowHostOptions): WorkflowHost {
      async spawnAgent(request) {
        const dispatch = resolveSpawnType(request.agentType);
        if (!dispatch.ok) return { ok: false, error: dispatch.message };
 +      if (dispatch.fellBackFrom && /^outcome-(implementer|reviewer|verifier)$/i.test(request.agentType ?? "")) {
 +        return { ok: false, error: `Required workflow role ${request.agentType} is unavailable` };
-+      }
-+      if (dispatch.type === "outcome-implementer") {
-+        if (!ctx.hasUI || deps.signal?.aborted || !await ctx.ui.confirm("Accept this outcome and start implementation?", request.prompt) || deps.signal?.aborted) {
-+          return { ok: false, error: "Implementation requires explicit user approval" };
-+        }
 +      }
  
        // Same precedence as the Agent tool: the caller's model wins, the agent

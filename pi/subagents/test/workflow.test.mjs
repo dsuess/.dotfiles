@@ -19,7 +19,7 @@ const pass = { passed: true, findings: '', questions: [] };
 const met = (extra = {}) => ({ passed: true, findings: '', questions: [], scenarios: [{ scenario: 's', command: 'test -f fixture', observed: 'ok', met: true, ...extra }] });
 
 // responses: per role, a queue consumed in order.
-async function exercise(t, responses, { confirmation = true, hasUI = true, missingRole } = {}) {
+async function exercise(t, responses, { hasUI = true, missingRole } = {}) {
   const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir.pathname;
   t.after(() => { if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = oldAgentDir; });
@@ -32,10 +32,8 @@ async function exercise(t, responses, { confirmation = true, hasUI = true, missi
   const encode = r => ({ status: r === null ? 'error' : 'completed', toolUses: 0, result: typeof r === 'string' ? r : JSON.stringify(r), structuredJson: typeof r === 'object' && r !== null ? JSON.stringify(r) : undefined });
   const records = new Map();
   const host = createWorkflowHost({
-    pi: {}, ctx: { cwd: '/nonexistent-test-project', hasUI, modelRegistry: { getAvailable: () => [], getAll: () => [], find: () => undefined }, ui: { notify() {}, async confirm(_title, spec) {
-      assert.equal(spec, outcome);
-      calls.push('confirm');
-      return confirmation;
+    pi: {}, ctx: { cwd: '/nonexistent-test-project', hasUI, modelRegistry: { getAvailable: () => [], getAll: () => [], find: () => undefined }, ui: { notify() {}, async confirm() {
+      throw new Error('The workflow must not ask for a second confirmation');
     } } },
     manager: {
       async spawnAndWait(_pi, _ctx, role, prompt, _options, onSpawned) {
@@ -56,10 +54,11 @@ async function exercise(t, responses, { confirmation = true, hasUI = true, missi
 
 const [I, R, V] = roles;
 
-test('the saved workflow confirms the exact outcome before spawning distinct roles', async t => {
-  const { result, calls } = await exercise(t, { [I]: ['implemented'], [R]: [pass], [V]: [met()] });
+test('the saved workflow passes the exact outcome to the implementer without another prompt', async t => {
+  const { result, calls, prompts } = await exercise(t, { [I]: ['implemented'], [R]: [pass], [V]: [met()] });
   assert.equal(result.value.disposition, 'verified', result.failures.join('\n'));
-  assert.deepEqual(calls, ['confirm', I, R, V]);
+  assert.deepEqual(calls, [I, R, V]);
+  assert.equal(prompts[0], outcome);
 });
 
 test('reviewer and verifier findings go back to the fresh repairer until verified', async t => {
@@ -70,7 +69,7 @@ test('reviewer and verifier findings go back to the fresh repairer until verifie
   });
   assert.equal(result.value.disposition, 'verified');
   assert.equal(result.value.rounds, 3);
-  assert.deepEqual(calls, ['confirm', I, R, repairer, R, V, repairer, R, V]);
+  assert.deepEqual(calls, [I, R, repairer, R, V, repairer, R, V]);
   assert.match(prompts[2], /scope creep/);
   assert.match(prompts[2], /implemented/);
   assert.deepEqual(result.value.corrections, [{ original: 'test -f fixtur', corrected: 'test -f fixture' }]);
@@ -102,11 +101,10 @@ test('a verifier pass without a met entry per Proof is not verified', async t =>
 });
 
 for (const [label, responses, options, disposition, calls] of [
-  ['approval declined', {}, { confirmation: false }, 'incomplete', ['confirm']],
-  ['headless without approval', {}, { hasUI: false }, 'incomplete', []],
+  ['headless workflow', { [I]: ['x'], [R]: [pass], [V]: [met()] }, { hasUI: false }, 'verified', [I, R, V]],
   ['required role unavailable', {}, { missingRole: roles[0] }, 'incomplete', []],
-  ['implementer fails', { [I]: [null] }, {}, 'incomplete', ['confirm', I]],
-  ['verifier fails', { [I]: ['x'], [R]: [pass], [V]: [null] }, {}, 'unverified', ['confirm', I, R, V]],
+  ['implementer fails', { [I]: [null] }, {}, 'incomplete', [I]],
+  ['verifier fails', { [I]: ['x'], [R]: [pass], [V]: [null] }, {}, 'unverified', [I, R, V]],
 ]) {
   test(label, async t => {
     const run = await exercise(t, responses, options);

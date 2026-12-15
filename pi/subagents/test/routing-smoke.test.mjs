@@ -9,8 +9,6 @@ import { acquireControllerLease, beginControllerStartup, stopStartedController }
 const jiti = await createPiJiti(import.meta.url);
 const upstream = '../../agent/extensions/pi-subagents/node_modules/@tintinweb/pi-subagents/src/';
 const { runAgent } = await jiti.import(`${upstream}agent-runner.ts`);
-const { createWorkflowHost } = await jiti.import(`${upstream}workflow/host.ts`);
-const { registerAgents } = await jiti.import(`${upstream}agent-types.ts`);
 const { installSubagentAuthority } = await jiti.import('../../agent/extensions/srt-tool-routing/subagent-authority.ts');
 
 function setEnv(t, changes) {
@@ -87,16 +85,4 @@ test('real child SDK tools go through a native SRT controller', { skip: process.
   assert.match((await bash()).content[0].text, /native-routed-fixture/);
   await client.release();
   await assert.rejects(bash());
-});
-
-test('upstream workflow host requires user confirmation before the implementation role', async () => {
-  registerAgents(new Map([['outcome-implementer', { name: 'outcome-implementer', description: 'test' }]]));
-  const calls = [];
-  const prompt = 'The exact outcome to approve';
-  const request = { agentType: 'outcome-implementer', prompt, label: 'Implementer' };
-  const host = (hasUI, answer) => createWorkflowHost({ pi: {}, ctx: { hasUI, ui: { async confirm(_title, spec) { calls.push(spec); return answer; } } }, manager: {} });
-  assert.match((await host(false, true).spawnAgent(request)).error, /explicit user approval/);
-  assert.deepEqual(calls, []);
-  assert.match((await host(true, false).spawnAgent(request)).error, /explicit user approval/);
-  assert.deepEqual(calls, [prompt]);
 });
