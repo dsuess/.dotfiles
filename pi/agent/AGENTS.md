@@ -25,6 +25,11 @@
   interviews. Stop grilling once remaining choices are implementation details.
 - Local verified commits are allowed; preserve unrelated staged/unstaged work.
   Pushes, deployment and destructive operations need separate authorization.
+- Every commit message you author must end with a co-author trailer, separated
+  by a blank line, naming the model that actually wrote it, like Claude Code
+  does: `Co-authored-by: <PI_MODEL>`. Read the model ID from
+  `$PI_MODEL` (provider in `$PI_PROVIDER`) in the commit command itself; never
+  guess it. If `$PI_MODEL` is unset, omit the trailer and say so.
 - Report achieved outcomes, evidence and remaining risks at a high level.
 
 ### 2. Context-First Delegation and Subagents
