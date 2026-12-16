@@ -470,6 +470,11 @@ export function registerSandboxTools(
     const tool = createBashTool(options.cwd, {
       operations: createSandboxBashOperations(options.getClient),
       exposeSessionEnvironment: false,
+      // Expose only the selected model (not session ID/file) so commits can name their author.
+      spawnHook: (spawn: any) => {
+        const model = ctx?.model;
+        return model ? { ...spawn, env: { ...spawn.env, PI_PROVIDER: model.provider, PI_MODEL: model.id } } : spawn;
+      },
     });
     return tool.execute(id, params, signal, onUpdate, ctx);
   }, gate));

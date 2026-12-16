@@ -337,4 +337,7 @@ test("native Bash retains Pi session metadata and contextual cwd while sandbox B
   await tools.get("bash").execute("sandbox-context", { command: "pwd" }, undefined, undefined, context);
   assert.equal(client.execCalls[0].options.cwd, process.cwd());
   assert.equal(client.execCalls[0].options.env.PI_SESSION_ID, undefined);
+  assert.equal(client.execCalls[0].options.env.PI_SESSION_FILE, undefined);
+  assert.equal(client.execCalls[0].options.env.PI_PROVIDER, "test-provider");
+  assert.equal(client.execCalls[0].options.env.PI_MODEL, "test-model");
 });
