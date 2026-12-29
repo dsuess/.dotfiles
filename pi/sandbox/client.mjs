@@ -15,9 +15,12 @@ const sourceFiles = [controller, path.join(HERE, "capability.mjs"), path.join(HE
 // Darwin limits AF_UNIX paths to 104 bytes; do not put controller sockets in
 // the otherwise conventional, but too long, ~/Library/Caches hierarchy.
 const privateRoot = (key) => path.join("/tmp", `pi-srt-${process.getuid()}`, "c", key);
-const CONTROL_TIMEOUT_MS = 10_000;
-const FILESYSTEM_TIMEOUT_MS = 65_000;
-const TRANSPORT_GRACE_MS = 5_000;
+const CONTROL_TIMEOUT_MS = 30_000;
+const POLICY_TIMEOUT_MS = 60_000;
+const DOCKER_RESET_TIMEOUT_MS = 120_000;
+const FILESYSTEM_TIMEOUT_MS = 90_000;
+const TRANSPORT_GRACE_MS = 30_000;
+const MAX_CONSECUTIVE_CONTROL_TIMEOUTS = 3;
 const brokerRootFor = (key) => path.join("/tmp", `pi-srt-${process.getuid()}`, "b", key);
 function privateDirectory(directory) { fs.mkdirSync(directory, { recursive: true, mode: 0o700 }); fs.chmodSync(directory, 0o700); return directory; }
 function stateIsUsable(descriptor) {
@@ -77,7 +80,7 @@ function descriptorFor(launchDir) {
 function start(descriptor) { if (stateIsUsable(descriptor)) return null; const child = spawn(process.execPath, [controller, Buffer.from(JSON.stringify(descriptor)).toString("base64")], { detached: true, stdio: "ignore", cwd: descriptor.workspaceRoot, env: process.env }); child.unref(); return child.pid; }
 function waitForPublishedState(descriptor) {
   let ready;
-  for (let attempt = 0; attempt < 250; attempt += 1) {
+  for (let attempt = 0; attempt < 750; attempt += 1) {
     ready = stateIsUsable(descriptor); if (ready) return ready;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
@@ -142,6 +145,7 @@ export class ControllerClient {
     this.terminalError = null;
     this.terminalListeners = new Set();
     this.readySettled = false;
+    this.consecutiveControlTimeouts = 0;
     this.socket = net.createConnection(descriptor.socketPath);
     this.ready = new Promise((resolve, reject) => {
       this.resolveReady = resolve;
@@ -155,6 +159,7 @@ export class ControllerClient {
     this.socket.on("error", () => this.terminate("socket error"));
     this.socket.on("close", () => this.terminate("peer closed"));
     const decoder = new FrameDecoder((frame) => {
+      this.consecutiveControlTimeouts = 0;
       const response = validateResponse(frame);
       const processStream = this.processStreams.get(response.id);
       if (response.type === "event" && processStream) {
@@ -184,6 +189,7 @@ export class ControllerClient {
     if (!item) return;
     this.pending.delete(id);
     clearTimeout(item.timer);
+    if (item.immediate) clearImmediate(item.immediate);
     ok ? item.resolve(value) : item.reject(value);
   }
   terminate(reason) {
@@ -211,6 +217,8 @@ export class ControllerClient {
   deadlineFor(method, params) {
     if (method === "exec" || method === "exec.managed") return (params.timeoutMs ?? 3_600_000) + TRANSPORT_GRACE_MS;
     if (method.startsWith("fs.")) return FILESYSTEM_TIMEOUT_MS;
+    if (method === "docker.reset") return DOCKER_RESET_TIMEOUT_MS;
+    if (method === "policy.activate" || method === "policy.prepare") return POLICY_TIMEOUT_MS;
     return CONTROL_TIMEOUT_MS;
   }
   configureLeaseRenewal(startup) {
@@ -258,9 +266,32 @@ export class ControllerClient {
     const id = ++this.sequence;
     if (stream) this.processStreams.set(id, stream);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => this.terminate(`response timeout for ${method}`), this.deadlineFor(method, params));
+      const onTimeout = () => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        // Yield one poll+check cycle so responses already buffered in the socket
+        // (e.g. after laptop sleep/wake or an event-loop stall) can settle first.
+        entry.immediate = setImmediate(() => {
+          if (!this.pending.has(id)) return;
+          if (method === "exec" || method === "exec.managed" || method.startsWith("fs.")) {
+            this.processStreams.delete(id);
+            void this.requestOnce("cancel", { requestId: id }).catch(() => {});
+            this.settle(id, false, Object.assign(new Error(`request timeout for ${method}`), { code: "request_timeout" }));
+            return;
+          }
+          this.consecutiveControlTimeouts += 1;
+          this.processStreams.delete(id);
+          if (this.consecutiveControlTimeouts >= MAX_CONSECUTIVE_CONTROL_TIMEOUTS) {
+            this.terminate(`response timeout for ${method}`);
+            return;
+          }
+          this.settle(id, false, Object.assign(new Error(`response timeout for ${method}`), { code: "request_timeout" }));
+        });
+        entry.immediate.unref?.();
+      };
+      const timer = setTimeout(onTimeout, this.deadlineFor(method, params));
       timer.unref?.();
-      this.pending.set(id, { resolve, reject, events: [], timer });
+      this.pending.set(id, { resolve, reject, events: [], timer, immediate: null });
       let frame;
       try { frame = encodeFrame(makeRequest(id, method, auth, params)); } catch (error) {
         this.settle(id, false, error);
@@ -360,10 +391,22 @@ export class ControllerClient {
     options.signal?.addEventListener('abort', abort, { once: true });
     const stream = (name, data) => options.onEvent?.(name, data);
     try {
-      const answer = await this.requestOnce('exec.managed', { argv, cwd: options.cwd, env: options.env ?? {}, timeoutMs: options.timeoutMs ?? 3600000, maxOutputBytes: options.maxOutputBytes ?? 16777216, policyGeneration: this.policyGeneration }, this.descriptor.token, stream, id => {
+      const leaseEpoch = this.leaseEpoch;
+      const runAttempt = () => this.requestOnce('exec.managed', { argv, cwd: options.cwd, env: options.env ?? {}, timeoutMs: options.timeoutMs ?? 3600000, maxOutputBytes: options.maxOutputBytes ?? 16777216, policyGeneration: this.policyGeneration }, this.descriptor.token, stream, id => {
         requestId = id;
         if (options.signal?.aborted) abort();
       });
+      let answer;
+      try {
+        answer = await runAttempt();
+      } catch (error) {
+        if (!this.renewalAuthority || !["lease_expired", "invalid_lease"].includes(error?.code) || options.signal?.aborted) {
+          throw error;
+        }
+        if (requestId !== undefined) this.processStreams.delete(requestId);
+        await this.renewLease(leaseEpoch);
+        answer = await runAttempt();
+      }
       if (cancellation) await cancellation;
       return answer.result;
     } finally {
@@ -406,7 +449,7 @@ export class ControllerClient {
   async release() { try { await this.request("lease.release", {}); } finally { this.destroy(); } }
   destroy() { this.terminate("client destroyed"); }
 }
-async function waitForClient(descriptor) { let last; for (let attempt = 0; attempt < 50; attempt += 1) { try { const client = new ControllerClient(descriptor); await client.ready; return client; } catch (error) { last = error; await new Promise((resolve) => setTimeout(resolve, 20)); } } throw last ?? new Error("controller did not become ready"); }
+async function waitForClient(descriptor) { let last; for (let attempt = 0; attempt < 250; attempt += 1) { try { const client = new ControllerClient(descriptor); await client.ready; return client; } catch (error) { last = error; await new Promise((resolve) => setTimeout(resolve, 20)); } } throw last ?? new Error("controller did not become ready"); }
 export async function acquireControllerLease({ startup, clientId }) {
   const client = await waitForClient(startup);
   let acquired;

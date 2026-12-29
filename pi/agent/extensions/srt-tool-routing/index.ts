@@ -518,15 +518,23 @@ export function createSrtToolRoutingSandboxExtension(dependencies: ExtensionDepe
           publishStatus(status, ctx);
           traceStartup("routing_connection_audit_complete");
           if (statusTimer) clearInterval(statusTimer);
+          let statusInFlight = false;
+          let consecutiveStatusFailures = 0;
           statusTimer = setInterval(() => {
             const activeClient = client as any;
-            if (!activeClient || fatalError || retired) return;
+            if (!activeClient || fatalError || retired || statusInFlight) return;
+            statusInFlight = true;
             void (policyService ? policyService.status() : activeClient.status()).then((next: any) => {
+              consecutiveStatusFailures = 0;
               if (!retired && client === activeClient) publishStatus(next);
-            }).catch((error: unknown) => {
-              if (!retired && client === activeClient) {
+            }).catch((error: any) => {
+              if (retired || fatalError || client !== activeClient) return;
+              consecutiveStatusFailures += 1;
+              if (error?.code === "controller_transport" || consecutiveStatusFailures >= 3) {
                 failClosed(lastContext ?? undefined, error instanceof Error ? error.message : String(error), true);
               }
+            }).finally(() => {
+              statusInFlight = false;
             });
           }, dependencies.statusIntervalMs ?? 2000);
           statusTimer.unref?.();

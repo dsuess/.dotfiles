@@ -36,7 +36,7 @@ const TERM_GRACE_MS = 1_000;
 const testLeaseTtl = Number(process.env.PI_SRT_TEST_LEASE_TTL_MS);
 const LEASE_TTL_MS = process.env.NODE_TEST_CONTEXT && Number.isSafeInteger(testLeaseTtl) && testLeaseTtl > 0
   ? testLeaseTtl
-  : 30_000;
+  : 120_000;
 const sourceHelper = path.join(HERE, "operation-helper.mjs");
 for (const directory of [descriptor.runtimeRoot, path.dirname(descriptor.socketPath), descriptor.brokerRoot]) { fs.mkdirSync(directory, { recursive: true, mode: 0o700 }); fs.chmodSync(directory, 0o700); }
 fs.rmSync(path.join(descriptor.runtimeRoot, "controller-error.log"), { force: true });

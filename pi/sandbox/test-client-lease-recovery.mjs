@@ -166,22 +166,51 @@ test("malformed controller frames fail the client without leaking pending reques
   await assert.rejects(client.status(), (error) => error?.code === "controller_transport");
 });
 
-test("response deadlines terminate unresponsive controllers and settle siblings", async (t) => {
+test("repeated consecutive control timeouts terminate unresponsive controllers", async (t) => {
   const socketPath = await startMockController(t, () => {});
   const client = new ControllerClient(descriptor(socketPath));
   await client.ready;
   client.deadlineFor = () => 10;
-  const results = await Promise.allSettled([client.status(), client.status()]);
-  assert.equal(results.every((result) => result.status === "rejected" && result.reason?.code === "controller_transport" && /response timeout/.test(result.reason.message)), true);
+  const results = await Promise.allSettled([client.status(), client.status(), client.status()]);
+  assert.equal(results[0].status === "rejected" && results[0].reason?.code === "request_timeout", true);
+  assert.equal(results[1].status === "rejected" && results[1].reason?.code === "request_timeout", true);
+  assert.equal(results[2].status === "rejected" && results[2].reason?.code === "controller_transport" && /response timeout/.test(results[2].reason.message), true);
   assert.equal(client.pending.size, 0);
   assert.equal(client.deadlineFor("exec", { timeoutMs: 12 }), 10, "the overridden test watchdog is used for all methods");
 });
 
+test("single exec or status timeout does not terminate a healthy client", async (t) => {
+  const cancelled = [];
+  let respondStatus = false;
+  const socketPath = await startMockController(t, (request, socket) => {
+    if (request.method === "cancel") {
+      cancelled.push(request.params.requestId);
+      socket.write(encodeFrame(makeResponse(request.id, { cancelled: true })));
+      return;
+    }
+    if (request.method === "status" && respondStatus) {
+      socket.write(encodeFrame(makeResponse(request.id, { health: "healthy" })));
+    }
+  });
+  const client = new ControllerClient(descriptor(socketPath));
+  await client.ready;
+  client.deadlineFor = () => 15;
+  await assert.rejects(client.exec(["echo", "hi"], { cwd: "/workspace" }), (error) => error?.code === "request_timeout");
+  await assert.rejects(client.status(), (error) => error?.code === "request_timeout");
+  assert.equal(client.terminalError, null);
+  assert.equal(cancelled.length, 1);
+  respondStatus = true;
+  client.deadlineFor = () => 1_000;
+  assert.deepEqual(await client.status(), { health: "healthy" });
+});
+
 test("exec deadlines include the requested operation timeout and transport grace", () => {
   const client = Object.create(ControllerClient.prototype);
-  assert.equal(client.deadlineFor("exec", { timeoutMs: 12 }), 5_012);
-  assert.equal(client.deadlineFor("fs.readFile", {}), 65_000);
-  assert.equal(client.deadlineFor("status", {}), 10_000);
+  assert.equal(client.deadlineFor("exec", { timeoutMs: 12 }), 30_012);
+  assert.equal(client.deadlineFor("fs.readFile", {}), 90_000);
+  assert.equal(client.deadlineFor("policy.activate", {}), 60_000);
+  assert.equal(client.deadlineFor("docker.reset", {}), 120_000);
+  assert.equal(client.deadlineFor("status", {}), 30_000);
 });
 
 test("explicit destroy settles an in-flight request", async (t) => {

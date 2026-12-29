@@ -1823,3 +1823,36 @@ test("empty tool sets connect once and explicit loading obeys its timeout", asyn
     assert.equal(h.channels[0].closed, false, "timeout must not retire a sibling");
   } finally { clearInterval(keepAlive); await h.emit("session_shutdown", { reason: "quit" }); }
 });
+
+test("transient status timeouts do not fail closed; three consecutive failures do", async (t) => {
+  const client = fakeClient();
+  let calls = 0;
+  let failMode = "none";
+  const healthy = {
+    health: "healthy", dockerHealthy: true, sidecarId: "vm-shared", workspaceKey: HEX_C,
+    workspaceRoot: "/physical/workspace", policyGeneration: HEX_B, runtimeGeneration: HEX_A, attachedRoots: 1,
+  };
+  client.status = async () => {
+    calls += 1;
+    if (failMode === "transient" && calls <= 2) {
+      throw Object.assign(new Error("response timeout for status"), { code: "request_timeout" });
+    }
+    if (failMode === "always") {
+      throw Object.assign(new Error("response timeout for status"), { code: "request_timeout" });
+    }
+    return healthy;
+  };
+  const harness = createHarness(t, { client, statusIntervalMs: 5 });
+  await harness.emit("session_start", { reason: "startup" });
+  await harness.emit("input");
+  calls = 0;
+  failMode = "transient";
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(harness.shutdownCalls(), 0, "two transient timeouts must not shut down the session");
+  assert.deepEqual(harness.active().sort(), ["bash", "read"]);
+  failMode = "always";
+  for (let i = 0; i < 40 && harness.shutdownCalls() === 0; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(harness.shutdownCalls(), 1, "three consecutive status failures must fail closed");
+});
