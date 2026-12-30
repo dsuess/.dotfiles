@@ -21,7 +21,10 @@ const finding = (id, extra = {}) => ({ id, severity: 'major', anchor: 'Check 1',
 // A review of round n's tree. Defaults to a pass with check 1 met.
 const rev = (n, { findings = [], met = !findings.length, ...extra } = {}) => ({
   verdict: findings.length ? 'fail' : met ? 'pass' : 'unverified', treeId: tree(n), diffstat: ' fixture | 1 +',
-  checks: [{ id: 1, check: 'test -f fixture', observed: met ? 'exit 0' : 'exit 1', met }], findings, conflicts: [], questions: [], ...extra,
+  checks: [{ id: 1, check: 'test -f fixture', observed: met ? 'exit 0; fixture exists at the supported path' : 'exit 1', met }],
+  outcome: { covered: true, evidence: met ? 'Check 1 demonstrates the fixture at the supported path; no material outcome behavior is omitted.' : 'The check is adequate, but its behavior cannot currently be demonstrated.' },
+  minimality: { minimal: true, evidence: 'The fixture is the only changed file and directly implements the accepted outcome.' },
+  findings, conflicts: [], questions: [], ...extra,
 });
 
 async function exercise(t, responses, { args = { outcome, plan, baseline }, expectFailure = false } = {}) {
@@ -77,6 +80,14 @@ test('passes on the first review: implementer and reviewer use the planned model
   assert.deepEqual(result.models, { implementer: 'test/impl', reviewer: 'test/rev' });
 });
 
+test('a material outcome-coverage gap requires spec revision rather than an implementation fix', async t => {
+  const { result, calls } = await exercise(t, { [I]: ['x'], [R]: [rev(1, { outcome: { covered: false, evidence: 'The checks prove a fixture exists but not the observable behavior required by the Outcome.' } })] });
+  assert.equal(result.disposition, 'needs-decision');
+  assert.match(result.reason, /checks do not cover the Outcome/);
+  assert.match(result.questions[0], /fixture exists/);
+  assert.deepEqual(calls, [I, R]);
+});
+
 test('keeps fixing past two rounds while findings shrink, resuming the implementer', async t => {
   const { result, calls, prompts } = await exercise(t, {
     [I]: ['implemented', 'fixed a', 'fixed b', 'fixed c'],
@@ -91,6 +102,17 @@ test('keeps fixing past two rounds while findings shrink, resuming the implement
   assert.match(prompts[5], /Closed findings[\s\S]*- a /);
   // The fixer is told not to undo what closed earlier findings.
   assert.match(prompts[4], /closed by earlier changes[\s\S]*- a /);
+});
+
+test('unnecessary changes and an unproven minimality assessment cannot be verified', async t => {
+  const extra = finding('scope', { anchor: 'Minimality clamp', summary: 'Unrelated formatting is not needed by the accepted spec', evidence: 'legacy.ts has only whitespace changes' });
+  let run = await exercise(t, { [I]: ['x', 'removed unrelated formatting'], [R]: [rev(1, { findings: [extra], minimality: { minimal: false, evidence: 'legacy.ts has unrelated formatting churn.' } }), rev(2)] });
+  assert.equal(run.result.disposition, 'verified');
+  assert.match(run.prompts[2], /Unrelated formatting.*legacy\.ts/s);
+  assert.deepEqual(run.calls, [I, R, FIX, R]);
+  run = await exercise(t, { [I]: ['x'], [R]: [rev(1, { minimality: { minimal: false, evidence: 'The large diff could not be inspected completely.' } })] });
+  assert.equal(run.result.disposition, 'unverified');
+  assert.match(run.result.reason, /Minimality was not established/);
 });
 
 test('the same finding ids twice is a stall, even when reworded', async t => {
@@ -142,6 +164,33 @@ test('a broken check that passed earlier is sent back once as a regression; a se
   assert.match(prompts[4], /regression-check-1 \[blocker\] \(Check 1\) Check 1 passed in round 1 and fails now/);
   assert.equal(result.disposition, 'oscillating');
   assert.match(result.reason, /previously passing check again/);
+});
+
+test('a manual observation can be reused only for an unchanged tree and identified delta', async t => {
+  const observed = { tree: tree(1), sourceTree: tree(1), diff: 'fixture only', observed: 'The supported UI flow displayed the new fixture.', basis: 'Inspected the running UI flow.' };
+  const manualOutcome = '## Outcome\nThe fixture is visible.\n\n## Checks\n1. Fixture visible. `Manual: open the fixture`\n\n## Constraints\nNone.';
+  let run = await exercise(t, { [I]: ['x'], [R]: [rev(1, { checks: [{ id: 1, check: 'Manual: open the fixture', observed: 'The supported UI flow displayed the new fixture.', met: true, manualObservation: observed }] })] }, { args: { outcome: manualOutcome, plan, baseline } });
+  assert.equal(run.result.disposition, 'verified');
+  run = await exercise(t, { [I]: ['x'], [R]: [rev(1, { checks: [{ id: 1, check: 'Manual: open the fixture', observed: 'The supported UI flow displayed the new fixture.', met: true, manualObservation: { ...observed, tree: tree(2) } }] })] }, { args: { outcome: manualOutcome, plan, baseline } });
+  assert.equal(run.result.disposition, 'unverified');
+  assert.match(run.result.reason, /evidence.*tree/i);
+  run = await exercise(t, { [I]: ['x'], [R]: [rev(1, { checks: [{ id: 1, check: 'test -f fixture', observed: 'exit 0', met: true, manualObservation: observed }] })] });
+  assert.equal(run.result.disposition, 'unverified');
+  assert.match(run.result.reason, /evidence.*tree/i);
+
+  const failed = finding('ui', { anchor: 'Check 1', summary: 'The fixture is not visible', evidence: 'The UI shows the old fixture' });
+  run = await exercise(t, {
+    [I]: ['x', 'fixed the fixture'],
+    [R]: [
+      rev(1, { findings: [failed], checks: [{ id: 1, check: 'Manual: open the fixture', observed: 'The supported UI flow displayed the new fixture.', met: true, manualObservation: observed }] }),
+      rev(2, { checks: [{ id: 1, check: 'Manual: open the fixture', observed: 'The supported UI flow displayed the new fixture.', met: true, manualObservation: { ...observed, tree: tree(2), diff: 'fixture rendering unchanged; only a separate documentation file changed', basis: `Reused the direct observation from ${tree(1)} after inspecting the one-file delta` } }] }),
+    ],
+  }, { args: { outcome: manualOutcome, plan, baseline } });
+  assert.equal(run.result.disposition, 'verified');
+  assert.match(run.prompts[3], new RegExp(tree(1)));
+  assert.match(run.prompts[3], /The supported UI flow displayed the new fixture/);
+  run = await exercise(t, { [I]: ['x'], [R]: [rev(1, { checks: [{ id: 1, check: 'Manual: open the fixture', observed: 'An earlier result was copied.', met: true, manualObservation: { ...observed, sourceTree: tree(9) } }] })] }, { args: { outcome: manualOutcome, plan, baseline } });
+  assert.equal(run.result.disposition, 'unverified');
 });
 
 test('a closed finding may be reopened once; a second reopen is oscillation', async t => {

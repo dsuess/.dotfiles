@@ -18,20 +18,32 @@ if (!Number.isInteger(patience) || patience < 1) throw new Error('Run plan patie
 
 // Numbered items under `## Checks`; verified needs a met entry for each.
 const checksSection = /^## Checks[ \t]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(outcome)?.[1] ?? '';
-const checkCount = (checksSection.match(/^\s*\d+\.\s/gm) ?? []).length;
+const checkItems = [...checksSection.matchAll(/^\s*(\d+)\.\s+(.+)$/gm)].map(m => ({ id: Number(m[1]), text: m[2].trim(), manual: /Manual:/.test(m[2]) }));
+const checkCount = checkItems.length;
+const manualIds = new Set(checkItems.filter(c => c.manual).map(c => c.id));
 
 const strings = { type: 'array', items: { type: 'string' } };
 const REVIEW = {
   type: 'object', additionalProperties: false,
-  required: ['verdict', 'treeId', 'diffstat', 'checks', 'findings', 'conflicts', 'questions'],
+  required: ['verdict', 'treeId', 'diffstat', 'checks', 'outcome', 'minimality', 'findings', 'conflicts', 'questions'],
   properties: {
     verdict: { enum: ['pass', 'fail', 'unverified'] },
     treeId: { type: 'string', pattern: '^[0-9a-f]{40,64}$' },
     diffstat: { type: 'string' },
     checks: { type: 'array', items: {
       type: 'object', additionalProperties: false, required: ['id', 'check', 'observed', 'met'],
-      properties: { id: { type: 'integer', minimum: 1 }, check: { type: 'string' }, observed: { type: 'string' }, met: { type: 'boolean' } },
+      properties: { id: { type: 'integer', minimum: 1 }, check: { type: 'string' }, observed: { type: 'string' }, met: { type: 'boolean' },
+        manualObservation: { type: 'object', additionalProperties: false, required: ['tree', 'sourceTree', 'diff', 'observed', 'basis'], properties: {
+          tree: { type: 'string', pattern: '^[0-9a-f]{40,64}$' }, sourceTree: { type: 'string', pattern: '^[0-9a-f]{40,64}$' }, diff: { type: 'string', minLength: 1 }, observed: { type: 'string', minLength: 1 }, basis: { type: 'string', minLength: 1 },
+        } },
+      },
     } },
+    outcome: { type: 'object', additionalProperties: false, required: ['covered', 'evidence'],
+      properties: { covered: { type: 'boolean' }, evidence: { type: 'string', minLength: 1 } },
+    },
+    minimality: { type: 'object', additionalProperties: false, required: ['minimal', 'evidence'],
+      properties: { minimal: { type: 'boolean' }, evidence: { type: 'string', minLength: 1 } },
+    },
     findings: { type: 'array', items: {
       type: 'object', additionalProperties: false, required: ['id', 'severity', 'anchor', 'summary', 'evidence'],
       properties: { id: { type: 'string', minLength: 1 }, severity: { enum: ['blocker', 'major'] }, anchor: { type: 'string' }, summary: { type: 'string' }, evidence: { type: 'string' } },
@@ -48,6 +60,8 @@ const REVIEW = {
 // The cumulative candidate since acceptance, untracked files included, via a temporary index.
 const diffCommand = `(D=$(mktemp -d) && { cp "$(git rev-parse --git-path index)" "$D/index" 2>/dev/null || true; } && export GIT_INDEX_FILE="$D/index" && git add -A && echo "TREE $(git write-tree)" && git diff --cached --stat ${baseline} && git diff --cached ${baseline}; s=$?; rm -rf "$D"; exit $s)`;
 const questionsOf = text => [...String(text ?? '').matchAll(/^NEEDS-DECISION:\s*(.+)$/gm)].map(m => m[1].trim());
+const manualHistory = () => JSON.stringify([...manualEvidence.values()]);
+const validManual = (review, c) => c.manualObservation && manualIds.has(c.id) && c.manualObservation.tree === review.treeId && (c.manualObservation.sourceTree === review.treeId || manualEvidence.get(c.id)?.tree === c.manualObservation.sourceTree);
 const conflictOf = text => /^CONFLICT:\s*(.+)$/m.exec(String(text ?? ''))?.[1].trim();
 const list = items => items.map(f => `- ${f.id} [${f.severity}] (${f.anchor}) ${f.summary}${f.evidence ? `\n  Evidence: ${f.evidence}` : ''}`).join('\n');
 
@@ -67,7 +81,13 @@ Review round ${round}. Run this command first, as its own bash call; its first l
 ${diffCommand}
 For more of one file, run \`git diff ${baseline} -- <path>\` or read the file.
 
-${ledgerText() || 'No earlier findings.'}`;
+${ledgerText() || 'No earlier findings.'}
+
+Earlier direct manual observations (check id, tree, observed result, inspection basis):
+${manualHistory() || 'None.'}
+Reuse one only for an unchanged relevant delta; return its current-tree manualObservation evidence as instructed. Never claim you directly repeated an earlier observation.
+
+Return outcome coverage and complete-diff minimality assessments, including evidence for each. A material coverage gap is a specification problem, not an implementation finding.`;
 const fixPrompt = (findings, regressions) => `Fix only these review findings, then rerun the affected checks:
 ${list([...regressions, ...findings])}
 
@@ -75,6 +95,7 @@ ${closed().length ? `These findings were closed by earlier changes. Do not undo 
 
 let review, rounds = 0, best;
 const passed = new Map(); // check id -> round it first passed
+const manualEvidence = new Map(); // check id -> prior direct observation for delta review
 let regressionCount = 0;
 const trees = [];
 const done = (disposition, reason, extra = {}) => ({
@@ -98,6 +119,9 @@ for (let round = 1; round <= ceiling; round++) {
   review = await agent(reviewPrompt(round), { agentType: 'outcome-reviewer', model: plan.reviewer.model, label: `Reviewer ${round}`, schema: REVIEW });
   if (review === null) return done('incomplete', 'Review did not finish');
   if (review.questions.length) return done('needs-decision', null, { questions: review.questions });
+  if (!review.outcome.covered) return done('needs-decision', 'The accepted checks do not cover the Outcome', {
+    questions: [`Revise the Outcome or Checks to close this coverage gap: ${review.outcome.evidence}`],
+  });
   if (review.conflicts.length) return done('needs-decision', 'Reviewers disagree with an earlier fix', {
     questions: review.conflicts.map(c => `${c.findingIds.join(', ')}: ${c.explanation}`),
   });
@@ -123,8 +147,12 @@ for (let round = 1; round <= ceiling; round++) {
   if (!best || met > best.met || (met === best.met && findings.length < best.open)) best = { tree: review.treeId, round, met, open: findings.length };
 
   const allMet = review.checks.length >= checkCount && review.checks.every(c => c.met);
+  const invalidManual = review.checks.find(c => c.manualObservation && !validManual(review, c));
+  for (const c of review.checks) if (c.manualObservation && c.met && !invalidManual) manualEvidence.set(c.id, { id: c.id, tree: c.manualObservation.sourceTree, observed: c.manualObservation.observed, basis: c.manualObservation.basis });
   if (review.verdict === 'pass' && !findings.length && !regressions.length) {
-    return allMet ? done('verified') : done('unverified', 'Review passed, but not every check has a met result', { checks: review.checks });
+    if (!allMet) return done('unverified', 'Review passed, but not every check has a met result', { checks: review.checks });
+    if (invalidManual) return done('unverified', 'Manual evidence does not identify the reviewed tree and a valid observation source', { checks: review.checks });
+    return review.minimality.minimal ? done('verified') : done('unverified', 'Minimality was not established', { minimality: review.minimality });
   }
   if (!findings.length && !regressions.length) return done('unverified', 'Review did not pass and reported no actionable findings');
 

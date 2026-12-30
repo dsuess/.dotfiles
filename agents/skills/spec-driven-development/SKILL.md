@@ -15,7 +15,7 @@ Keep it to about one page. It describes outcomes only, never files, design, mode
 - `## Outcome`: what is observably different when this is done, in one or two sentences.
 - `## Checks`: numbered. Each item is a behavior plus either a shell command in backticks that exits 0 only when it holds, or `Manual:` steps with the expected observable result. Prefer commands. Do not invent checks the user does not need. Do not pipe into `diff` or use process substitution; the sandbox cannot create its temporary files.
 - `## Constraints`: what must not change, and non-goals. `None` is allowed.
-- Optional `## Decisions` (choices the user already made) and `## Assumptions` (reversible ones). The implementer and reviewer see only the accepted spec, so include any fact they need that the checkout does not show, such as an agreed upstream revision.
+- Optional `## Decisions` (choices the user already made) and `## Assumptions` (reversible ones). The implementer and reviewer see only the accepted spec, so include any fact they need that the checkout does not show, such as an agreed upstream revision. Preserve user corrections in `Decisions`; when revising after a decision, mark superseded assumptions explicitly rather than silently removing them.
 
 ## The run plan
 
@@ -39,6 +39,8 @@ Standing preferences for choosing models. They apply unless the user says otherw
 Call `review_spec` with the spec and the plan. It checks the plan and returns any problem with the model list; fix it and call again. The user sees both and may edit either. Do not ask for approval in chat or treat opening this skill as agreement.
 
 After acceptance, run the `approved-outcome` workflow through `SubagentWorkflow` with exactly the args the tool returns. Do not implement it yourself, impersonate a role or substitute a scout. The workflow implements, reviews on the other model, and fixes while each round makes progress.
+
+The reviewer records positive observed evidence, whether the checks collectively cover the Outcome, and whether the entire diff is minimal. A material coverage gap returns as `needs-decision`; revise and re-accept the spec rather than asking the implementer to satisfy an unaccepted requirement. Automated checks rerun every round. Manual evidence can be reused only for a demonstrated unchanged relevant delta, with its original observation and current-tree basis recorded.
 
 When it returns:
 
