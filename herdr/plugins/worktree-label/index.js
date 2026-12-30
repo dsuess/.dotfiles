@@ -2,6 +2,7 @@
 'use strict';
 
 const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -36,17 +37,34 @@ function gitInfo(cwd, run = command) {
   };
 }
 
-function repositoryName(commonDir) {
-  const commonBase = path.basename(commonDir);
-  return commonBase === '.bare' || commonBase === '.git'
-    ? path.basename(path.dirname(commonDir))
-    : commonBase;
-}
-
 function fallbackLabel(cwd, home = os.homedir()) {
   const resolved = path.resolve(cwd);
   if (resolved === path.resolve(home)) return '~';
   return path.basename(resolved) || resolved;
+}
+
+function repositoryName(commonDir) {
+  return path.basename(commonDir) === '.git' ? path.basename(path.dirname(commonDir)) : null;
+}
+
+function singleRepositoryName(git, run) {
+  const name = repositoryName(git.commonDir);
+  if (!name) return null;
+  try {
+    const parent = path.dirname(git.checkoutRoot);
+    const common = fs.realpathSync(git.commonDir);
+    for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const entryPath = path.join(parent, entry.name);
+      const sibling = gitInfo(entryPath, run);
+      if (!sibling?.isLinkedWorktree) continue;
+      if (fs.realpathSync(sibling.checkoutRoot) !== fs.realpathSync(entryPath)) continue;
+      if (fs.realpathSync(sibling.commonDir) !== common) return null;
+    }
+  } catch {
+    return null;
+  }
+  return name;
 }
 
 function displayLabel(cwd, run = command, home = os.homedir()) {
@@ -56,8 +74,8 @@ function displayLabel(cwd, run = command, home = os.homedir()) {
   const checkout = path.basename(git.checkoutRoot);
   if (!git.isLinkedWorktree) return checkout;
 
-  const repository = repositoryName(git.commonDir);
-  return repository && checkout ? `${repository} / ${checkout}` : checkout;
+  const parent = singleRepositoryName(git, run) || path.basename(path.dirname(git.checkoutRoot));
+  return parent && checkout ? `${parent} / ${checkout}` : checkout;
 }
 
 function parseResponse(output) {
@@ -149,6 +167,5 @@ module.exports = {
   main,
   reportPane,
   reportWorkspace,
-  repositoryName,
   startupWorkspaces,
 };

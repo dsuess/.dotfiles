@@ -114,6 +114,83 @@ test('uses the Git root for ordinary repositories and the CWD outside Git', (t) 
   assert.equal(plugin.fallbackLabel('/tmp/home', '/tmp/home'), '~');
 });
 
+test('labels worktree collections by parent folder, not repository storage', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree label mixed ')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const mixed = path.join(root, 'mixed');
+  fs.mkdirSync(mixed);
+  const checkouts = ['repo-a', 'repo-b'].map((name) => {
+    const repository = path.join(root, 'src', name);
+    fs.mkdirSync(repository, { recursive: true });
+    git(['init'], repository);
+    git(['config', 'user.email', 'test@example.com'], repository);
+    git(['config', 'user.name', 'Test User'], repository);
+    git(['commit', '--allow-empty', '-m', 'initial'], repository);
+    const checkout = path.join(mixed, name);
+    git(['worktree', 'add', checkout, '-b', `wt-${name}`], repository);
+    return checkout;
+  });
+  fs.mkdirSync(path.join(checkouts[0], 'nested'));
+
+  assert.equal(plugin.displayLabel(path.join(checkouts[0], 'nested')), 'mixed / repo-a');
+  assert.equal(plugin.displayLabel(checkouts[1]), 'mixed / repo-b');
+});
+
+function makeRepository(root, name) {
+  const repository = path.join(root, 'src', name);
+  fs.mkdirSync(repository, { recursive: true });
+  git(['init'], repository);
+  git(['config', 'user.email', 'test@example.com'], repository);
+  git(['config', 'user.name', 'Test User'], repository);
+  git(['commit', '--allow-empty', '-m', 'initial'], repository);
+  return repository;
+}
+
+test('labels a single-repository collection by repository', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree label single ')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const work = path.join(root, 'work');
+  fs.mkdirSync(path.join(work, 'not-a-worktree'), { recursive: true });
+  const repository = makeRepository(root, 'app');
+  const other = makeRepository(root, 'other');
+  const feature = path.join(work, 'feature');
+  git(['worktree', 'add', feature, '-b', 'wt-feature'], repository);
+  git(['worktree', 'add', path.join(work, 'second'), '-b', 'wt-second'], repository);
+  fs.mkdirSync(path.join(feature, 'nested'));
+
+  assert.equal(plugin.displayLabel(path.join(feature, 'nested')), 'app / feature');
+
+  git(['worktree', 'add', path.join(work, 'other-feature'), '-b', 'wt-other'], other);
+  assert.equal(plugin.displayLabel(feature), 'work / feature');
+  assert.equal(plugin.displayLabel(path.join(work, 'other-feature')), 'work / other-feature');
+});
+
+test('falls back to the containing folder when sibling inspection fails', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'worktree label fail ')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  const repository = makeRepository(root, 'app');
+  const feature = path.join(work, 'feature');
+  git(['worktree', 'add', feature, '-b', 'wt-feature'], repository);
+  const commands = [];
+  const sibling = path.join(work, 'second');
+  fs.mkdirSync(sibling);
+  const run = (cmd, args) => {
+    if (cmd !== 'git') {
+      commands.push(args);
+      return response({ type: 'ok' });
+    }
+    if (args[1] === sibling) throw new Error('unreadable');
+    const result = spawnSync(cmd, args, { encoding: 'utf8' });
+    return result.status === 0 ? result.stdout : null;
+  };
+  assert.equal(plugin.displayLabel(feature, run), 'work / feature');
+  assert.equal(plugin.reportWorkspace({ workspaceId: 'w1', workspaceCwd: feature }, run, {}), true);
+  assert.equal(plugin.reportPane({ paneId: 'p1', workspaceCwd: feature }, run, {}), true);
+  assert.deepEqual(commands.map((args) => args.at(-1)), ['cwd_label=work / feature', 'cwd_label=work / feature']);
+});
+
 test('reports a display-only metadata token without renaming the workspace', () => {
   const root = '/tmp/visonic/dev';
   const commands = [];
