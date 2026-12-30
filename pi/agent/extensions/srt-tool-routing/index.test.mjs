@@ -331,6 +331,7 @@ test("spec review is inactive by default and callable after explicit activation 
   h.pi.exec = async (_command, args) => ({ stdout: args[0] === 'rev-parse' ? 'true\n' : `${"b".repeat(40)}\n`, stderr: '', code: 0, killed: false });
   try { registerSpecViewer(h.pi); } finally { if (old !== undefined) process.env.PI_SRT_ROUTING_HOST_TOOLS = old; }
   h.ctx.mode = "rpc";
+  h.ctx.modelRegistry = { getAvailable: () => [{ provider: "litellm", id: "impl", contextWindow: 200000 }, { provider: "litellm", id: "rev", contextWindow: 200000 }] };
   await h.emit("session_start", { reason: "startup" });
   assert.equal(h.pi.getActiveTools().includes("review_spec"), false);
   await h.commands.get("spec").handler("test request", h.ctx);
@@ -339,10 +340,11 @@ test("spec review is inactive by default and callable after explicit activation 
   await h.emit("before_agent_start");
   assert.equal(h.pi.getActiveTools().includes("review_spec"), true);
   assert.deepEqual(h.definitions.get("read").prepareLoadout({ declared: [{ name: "review_spec" }] }).hiddenDeclarations, []);
-  const result = await h.runTool("review_spec", { spec: "## Goal\nApproved" });
+  const plan = { implementer: { model: "litellm/impl", family: "alpha" }, reviewer: { model: "litellm/rev", family: "beta" }, rounds: { ceiling: 3 }, rationale: "fixture" };
+  const result = await h.runTool("review_spec", { spec: "## Outcome\nApproved", plan });
   assert.equal(result.isError, false, JSON.stringify(result)); assert.match(result.result.content[0].text, /user accepted/);
   assert.equal(h.pi.getActiveTools().includes("review_spec"), false);
-  h.pi.events.emit("subagents:workflow_started", { id: "run", name: "approved-outcome", args: { outcome: "## Goal\nApproved" } });
+  h.pi.events.emit("subagents:workflow_started", { id: "run", name: "approved-outcome", args: { outcome: "## Outcome\nApproved" } });
   h.pi.events.emit("subagents:workflow_settled", { id: "run", status: "completed", result: { disposition: "needs-decision" } });
   assert.equal(h.pi.getActiveTools().includes("review_spec"), true);
   await h.emit("before_agent_start");

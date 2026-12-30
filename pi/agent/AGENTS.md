@@ -8,8 +8,9 @@
   behavior before changing code. Direct questions and read-only research need no
   such agreement.
 - Start the formal `spec-driven-development` workflow only when the user invokes
-  `/spec`. Ordinary requests do not start it automatically. Get explicit spec
-  acceptance before starting the spec runner.
+  `/spec`. Ordinary requests do not start it automatically. Get explicit
+  acceptance of the spec and its run plan before starting the workflow, and
+  report the verdict, evidence, unverified gaps, models used and stop reason.
 - Recommend `/goal <objective>` once the task is clear and has a verifiable
   finish condition. Include the concrete check or evidence that would prove
   completion. If the outcome or proof is still unclear, clarify it first. An
@@ -70,7 +71,8 @@
 - Pass a concrete provider-qualified `model` and `thinkingLevel: "high"` to
   every subagent. Resolve model-family names to a current catalog ID.
 - Use the agreed role assignments; never silently substitute unavailable models.
-  Collect missing assignments together before execution.
+  Collect missing assignments together before execution. For `/spec` runs, the
+  accepted run plan is the agreed assignment.
 - If scouts are unavailable, the coordinator may investigate directly.
 
 ### 3. Learn From Corrections

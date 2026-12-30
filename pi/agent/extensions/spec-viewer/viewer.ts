@@ -3,71 +3,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { getMarkdownTheme, type ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { Markdown, truncateToWidth, visibleWidth, type TUI } from '@earendil-works/pi-tui';
-import { parseMermaid, renderMermaidASCII } from 'beautiful-mermaid';
+import { Markdown, truncateToWidth, type TUI } from '@earendil-works/pi-tui';
 
-const MERMAID = /^```mermaid[ \t]*\n([\s\S]*?)\n```[ \t]*$/gm;
-const DIRECTION = /^direction\s+(TB|TD|BT|RL|LR)$/i;
-const FLOW_LINE = /^(subgraph\b.+|end|classDef\s+\w+\s+.+|class\s+[\w,-]+\s+\w+|style\s+[\w,-]+\s+.+|linkStyle\s+.+|[\w-]+(\s*[[({>].*[\])}])?(:::\w+)?)$/;
-const STATE_LINE = /^(state\s+("[^"]+"\s+as\s+)?[\w-]+(\s*\{)?|\}|[\w-]+\s*:\s*.+|classDef\s+\w+\s+.+|class\s+[\w,-]+\s+\w+)$/;
-const renderOptions = { colorMode: 'none', paddingX: 2, paddingY: 1 } as const;
-
-function balanced(line: string) {
-  const count = (c: string) => line.split(c).length - 1;
-  return count('[') === count(']') && count('(') === count(')') && count('{') === count('}') && count('"') % 2 === 0 && count('|') % 2 === 0;
-}
-
-// The renderer silently drops lines it does not understand, so a diagram that
-// renders is not necessarily the diagram that was written. Check every line.
-function lineErrors(source: string): string[] {
-  const lines = source.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
-  if (!lines.length) return ['is empty'];
-  const header = lines[0];
-  const state = /^stateDiagram(-v2)?$/i.test(header);
-  if (!state && !/^(graph|flowchart)\s+(TB|TD|BT|RL|LR)$/i.test(header)) return [`uses unsupported header "${header}"; use "flowchart TD", "flowchart LR" or "stateDiagram-v2"`];
-  const errors: string[] = [];
-  for (const line of lines.slice(1)) {
-    let ok = balanced(line) && !/(--|==|-\.)[->]?\s*$/.test(line);
-    if (ok && line.includes('--')) ok = parseMermaid(`${header}\n${line}`).edges.length > 0;
-    else if (ok) ok = DIRECTION.test(line) || (state ? STATE_LINE : FLOW_LINE).test(line);
-    if (/^note\b/i.test(line)) errors.push(`line "${line}": notes are not rendered; put the text in a node or edge label`);
-    else if (!ok) errors.push(`line "${line}" is not valid Mermaid for the terminal renderer`);
-  }
-  return errors;
-}
-
-export function diagramErrors(markdown: string, width: number): string[] {
-  const errors: string[] = [];
-  let n = 0;
-  for (const [, source] of markdown.matchAll(MERMAID)) {
-    n++;
-    const problems = lineErrors(source);
-    if (!problems.length) {
-      try {
-        const wide = Math.max(...renderMermaidASCII(source, renderOptions).split('\n').map(l => visibleWidth(l)));
-        if (wide > width) problems.push(`is ${wide} columns wide but only ${width} fit; use "flowchart TD", shorter labels, or split it`);
-      } catch (e) { problems.push(`cannot be rendered: ${(e as Error).message}`); }
-    }
-    errors.push(...problems.map(p => `Diagram ${n} ${p}`));
-  }
-  return errors;
-}
-
-// Markdown with Mermaid blocks replaced by their terminal rendering.
-export function renderDocument(markdown: string, width: number, theme: { fg(color: string, text: string): string }): string[] {
-  const lines: string[] = [];
-  let last = 0;
-  const prose = (text: string) => { if (text.trim()) lines.push(...new Markdown(text, 0, 0, getMarkdownTheme()).render(width)); };
-  for (const match of markdown.matchAll(MERMAID)) {
-    prose(markdown.slice(last, match.index));
-    last = match.index! + match[0].length;
-    let art: string[];
-    try { art = lineErrors(match[1]).length ? [] : renderMermaidASCII(match[1], renderOptions).split('\n'); } catch { art = []; }
-    if (art.length) lines.push('', ...art.map(l => theme.fg('accent', truncateToWidth(l, width))), '');
-    else lines.push(...match[1].split('\n').map(l => theme.fg('warning', truncateToWidth(l, width))));
-  }
-  prose(markdown.slice(last));
-  return lines;
+export function renderDocument(markdown: string, width: number): string[] {
+  return markdown.trim() ? new Markdown(markdown, 0, 0, getMarkdownTheme()).render(width) : [];
 }
 
 export async function editExternally(tui: Pick<TUI, 'stop' | 'start' | 'requestRender'>, command: string, text: string): Promise<string | undefined> {
@@ -90,15 +29,18 @@ export async function editExternally(tui: Pick<TUI, 'stop' | 'start' | 'requestR
 }
 
 type Result = { action: 'accept' | 'reject' | 'edit'; text: string };
-type View = { title: string; context?: string; text: string; editable: boolean; editorCommand: string };
+/**
+ * `validate` returns blocking errors for the current text; Enter is refused while any exist.
+ * `present` maps the text to what is shown; editing and the result always use the raw text.
+ */
+type View = { title: string; text: string; editable: boolean; editorCommand: string; validate?: (text: string) => string[]; present?: (text: string) => string };
 
 export function createView(tui: TUI, theme: any, keybindings: any, done: (r: Result) => void, view: View) {
   let text = view.text, top = 0, busy = false, notice = '';
   let cache: { width: number; text: string; body: string[]; errors: string[] } | undefined;
-  const doc = () => (view.context ? `${view.context}\n\n` : '') + text;
   const layout = (width: number) => {
     const inner = Math.max(10, width - 2);
-    if (cache?.width !== width || cache.text !== text) cache = { width, text, body: renderDocument(doc(), inner, theme).map(l => ` ${l}`), errors: diagramErrors(doc(), inner) };
+    if (cache?.width !== width || cache.text !== text) cache = { width, text, body: renderDocument(view.present?.(text) ?? text, inner).map(l => ` ${l}`), errors: view.validate?.(text) ?? [] };
     return cache;
   };
   const viewport = () => Math.max(3, tui.terminal.rows - 4);
